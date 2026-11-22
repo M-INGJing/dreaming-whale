@@ -43,6 +43,13 @@ import time
 _EXAMPLES_DIR = os.path.dirname(os.path.abspath(__file__))
 if _EXAMPLES_DIR not in sys.path:
     sys.path.insert(0, _EXAMPLES_DIR)
+
+# 本机兼容补丁：wechatauto 的进程发现/模块枚举在本机不可用（见 wechat_compat 注释）
+try:
+    import wechat_compat
+    wechat_compat.apply()
+except Exception:
+    pass
 from reminder_watch import start_reminder_watch
 import voice_reply
 import voice_send_test
