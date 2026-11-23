@@ -382,6 +382,14 @@ class SenderMixin:
                 return False
             t_start = G.time.time()
             allow_mark_dead = True
+            # UIA 被禁用（例如微信风控后 uiaGate=false）时，前台通道会在 ensure_window
+            # 上反复等 20+ 秒，消息看起来像卡住。先把零焦点后台通道试一次：
+            # 它用窗口消息打字 + 点发送，不依赖 UIA 树，失败再走前台。
+            if (G.os.environ.get('WHALE_UIA_GATE') == '0'
+                    and G.BG_SEND.get('enabled', True)
+                    and callable(getattr(self, '_bg_first_send', None))):
+                if self._bg_first_send(text, chat_display_name, chat_username, t_start):
+                    return True
             # 通道优先级：先前台（UIA → 键盘 → OCR），全部失败后才回退零焦点后台通道。
             # 前台通道有真实的焦点/按键确认，成功率和时序最稳；后台通道不抢前台，
             # 只作为兜底（wechat.bgSend.enabled=false 可整体关掉后台兜底）。
@@ -516,6 +524,17 @@ class SenderMixin:
                     G.log('连续发送失败，先停掉这个会话：', chat_display_name)
             G.log_error('发送最终失败，请把微信窗口保持在桌面、别最小化（这条 %d 字，正文不写日志）' % len(text))
             return False
+
+    def _bg_first_send(self, text, chat_display_name, chat_username, t_start):
+        """UIA 被禁用时优先走零焦点后台通道；成功返回 True，失败交给前台通道。"""
+        try:
+            if self.bg_send(text, chat_display_name, chat_username):
+                G.log('发送成功（后台通道，%.1fs）→ %s'
+                      % (G.time.time() - t_start, chat_display_name))
+                return True
+        except Exception as e:
+            G.log('后台通道异常（继续前台）：', repr(e))
+        return False
 
     def send_image_file(self, path, chat_display_name, chat_username=''):
         """发一张本地图片（B 站分享的封面卡片）。失败返回 False，调用方继续发文字。"""
