@@ -140,6 +140,12 @@ class LoopMixin:
         """
         if G.uia_boot is None:
             return self._UIA_READY
+        import os as _os
+        if _os.environ.get('WHALE_UIA_GATE') == '0':
+            if not self._UIA_READY.get('msg'):
+                self._UIA_READY.update({'ok': False,
+                                        'msg': 'UIA gate 已禁用（避免微信风控强制重新登录），走 OCR/后台发送'})
+            return self._UIA_READY
         now = G.time.time()
         if not force and now - self._UIA_READY['ts'] < 30:
             return self._UIA_READY

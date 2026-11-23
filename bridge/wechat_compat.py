@@ -238,9 +238,30 @@ def _install_handle_hooks():
         ctypes._whale_windll_hooked = True
 
 
+UIA_GATE_DISABLED = False
+
+
+def _gate_disabled_by_config():
+    """config.json 的 wechat.uiaGate=false 时禁用 UIA gate 热补丁。
+
+    本机实测：往 Weixin.dll 写 gate 字节不会让 mmui 树物化，反而会触发微信
+    「为了你的账号安全，请重新登录」的风控强制下线。禁用后只走 OCR/后台发送。
+    """
+    try:
+        import json
+        import os
+        path = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))),
+                            'config.json')
+        with open(path, encoding='utf-8') as f:
+            cfg = json.load(f)
+        return cfg.get('wechat', {}).get('uiaGate', True) is False
+    except Exception:
+        return False
+
+
 def apply():
     """打补丁；成功返回 True。幂等。"""
-    global _APPLIED
+    global _APPLIED, UIA_GATE_DISABLED
     if _APPLIED:
         return True
 
@@ -297,7 +318,22 @@ def apply():
     except Exception:
         pass
 
-    # 第四步：让 wechatauto 内部的 OpenProcess/CloseHandle 用上缓存句柄
+    # 第四步：按 config 禁用注入微信内存的 gate 热补丁（防止风控强制下线）
+    if _gate_disabled_by_config():
+        UIA_GATE_DISABLED = True
+        try:
+            import os
+            os.environ['WHALE_UIA_GATE'] = '0'
+        except Exception:
+            pass
+        try:
+            AccessibilityGate._hot_activate_accessibility = classmethod(
+                lambda cls, hwnd, verify=True, max_candidates=4: False)
+        except Exception:
+            pass
+        _log("config wechat.uiaGate=false：已禁用 UIA gate 热补丁（不再写微信进程内存）")
+
+    # 第五步：让 wechatauto 内部的 OpenProcess/CloseHandle 用上缓存句柄
     try:
         _install_handle_hooks()
     except Exception as exc:
