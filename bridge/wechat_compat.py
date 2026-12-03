@@ -37,6 +37,38 @@ def _log(msg):
         pass
 
 
+def _self_token_info():
+    """打印本进程自己的完整性级别/是否提升，确认桥接和微信是否同级。"""
+    try:
+        import ctypes
+        import ctypes.wintypes as wt
+        adv = ctypes.windll.advapi32
+        k32 = ctypes.windll.kernel32
+        k32.GetCurrentProcess.restype = wt.HANDLE
+        adv.OpenProcessToken.argtypes = [wt.HANDLE, wt.DWORD, ctypes.POINTER(wt.HANDLE)]
+        adv.GetTokenInformation.argtypes = [wt.HANDLE, ctypes.c_int, ctypes.c_void_p,
+                                            wt.DWORD, ctypes.POINTER(wt.DWORD)]
+        adv.GetSidSubAuthorityCount.restype = ctypes.POINTER(ctypes.c_ubyte)
+        adv.GetSidSubAuthorityCount.argtypes = [ctypes.c_void_p]
+        adv.GetSidSubAuthority.restype = ctypes.POINTER(ctypes.c_uint)
+        adv.GetSidSubAuthority.argtypes = [ctypes.c_void_p, wt.DWORD]
+        tok = wt.HANDLE()
+        if not adv.OpenProcessToken(k32.GetCurrentProcess(), 0x0008, ctypes.byref(tok)):
+            return "token_fail"
+        buf = ctypes.create_string_buffer(128)
+        need = wt.DWORD()
+        if not adv.GetTokenInformation(tok, 25, buf, 128, ctypes.byref(need)):
+            return "il_fail"
+        sid = ctypes.cast(buf, ctypes.POINTER(ctypes.c_void_p))[0]
+        cnt = adv.GetSidSubAuthorityCount(sid)[0]
+        lvl = adv.GetSidSubAuthority(sid, cnt - 1)[0]
+        elev = wt.DWORD(0)
+        adv.GetTokenInformation(tok, 20, ctypes.byref(elev), 4, ctypes.byref(need))
+        return "IL=0x%x elevated=%d" % (lvl, elev.value)
+    except Exception as exc:
+        return "err:%r" % (exc,)
+
+
 def enable_debug_privilege():
     """打开 SeDebugPrivilege（管理员 token 里默认是 disabled）。"""
     try:
@@ -272,7 +304,13 @@ def apply():
         h = _open_handle(pid)
         if h:
             _HANDLES[int(pid)] = h
-    _log("SeDebug=%s 微信窗口 pid=%s 预打开句柄=%s" % (enabled, pids, len(_HANDLES)))
+    il = _self_token_info()
+    _log("SeDebug=%s 微信窗口 pid=%s 预打开句柄=%s 本进程 %s"
+         % (enabled, pids, len(_HANDLES), il))
+    if "IL=0x3000" not in il:
+        _log("警告：桥接完整性低于微信（High），窗口操作/内存访问会被 UIPI 拒绝，"
+             "UIA 树不会物化。修复：icacls <python.exe> /setintegritylevel High，"
+             "WhaleLauncher.exe 同理；仓库目录用 (OI)(CI)High 继承。")
 
     try:
         from wechatauto import db as wxdb
