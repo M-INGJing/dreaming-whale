@@ -149,6 +149,25 @@ class LoopMixin:
         now = G.time.time()
         if not force and now - self._UIA_READY['ts'] < 30:
             return self._UIA_READY
+        # 同一个微信进程最多预热 3 次：预热会往微信进程写 gate 字节，
+        # 无限重试是风控特征（11-22 曾一小时写几百次）。失败 3 次后本进程不再试。
+        _state = self.__dict__.setdefault('_UIA_TRY', {'pid': 0, 'n': 0})
+        try:
+            _h = int(self.ACCOUNT.get('hwnd') or 0) or self.find_weixin_hwnd()
+            _pid = 0
+            if _h:
+                import win32process as _wp
+                _pid = int(_wp.GetWindowThreadProcessId(_h)[1])
+        except Exception:
+            _pid = 0
+        if _pid and _state.get('pid') != _pid:
+            _state.update(pid=_pid, n=0)
+        if _pid and _state.get('pid') == _pid and _state.get('n', 0) >= 3:
+            if not self._UIA_READY.get('msg'):
+                self._UIA_READY.update({
+                    'ok': False,
+                    'msg': 'UIA 预热连续失败 3 次（pid=%s），本进程停止重试，避免触发风控' % _pid})
+            return self._UIA_READY
         prefer = 0
         try:
             prefer = int(self.ACCOUNT.get('hwnd') or 0)
@@ -163,6 +182,11 @@ class LoopMixin:
         except Exception:
             msg = 'UIA 自检失败'
         self._UIA_READY.update({'ts': now, 'ok': bool(res.get('ok')), 'msg': msg, 'res': res})
+        if _pid and _state.get('pid') == _pid:
+            if res.get('ok'):
+                _state['n'] = 0
+            else:
+                _state['n'] = _state.get('n', 0) + 1
         if res.get('ok'):
             h = int(res.get('hwnd') or 0)
             if h and h != prefer and self.ACCOUNT.get('verified'):
