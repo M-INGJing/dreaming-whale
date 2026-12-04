@@ -56,11 +56,12 @@ def _load_config(root):
         with open(os.path.join(root, 'config.json'), encoding='utf-8') as f:
             cfg = json.load(f)
     except Exception:
-        return '', True
+        return '', False
     alerts = cfg.get('alerts') or {}
     wechat = cfg.get('wechat') or {}
     webhook = str(alerts.get('loginLostWebhook') or '')
-    auto = wechat.get('loginAssist', True)
+    # 默认不自动拉起：掉线只告警，等用户明确要求再跑登录助手。
+    auto = wechat.get('loginAssist', False)
     return webhook, bool(auto)
 
 
