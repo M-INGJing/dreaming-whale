@@ -291,6 +291,55 @@ def _gate_disabled_by_config():
         return False
 
 
+def _install_gate_once_guard(AccessibilityGate):
+    """同一个微信进程最多热激活 3 次；成功一次后不再写内存。
+
+    背景：每写一次 gate 字节都是一次「改微信进程内存」，微信的异常检测会累积。
+    树物化之后字节已经是 1，再写没有意义，所以成功即停；失败也只在当次
+    进程里最多重试 3 次（避免像 11-23 那样一小时写几百次触发风控）。
+    """
+    raw = AccessibilityGate.__dict__.get('_hot_activate_accessibility')
+    orig = getattr(raw, '__func__', raw)
+    if not callable(orig):
+        return
+    state = {'pid': None, 'ok': False, 'fails': 0}
+
+    def _hwnd_pid(hwnd):
+        try:
+            import ctypes
+            import ctypes.wintypes as wt
+            pid = wt.DWORD(0)
+            ctypes.windll.user32.GetWindowThreadProcessId(
+                wt.HWND(int(hwnd)), ctypes.byref(pid))
+            return int(pid.value) or 0
+        except Exception:
+            return 0
+
+    def guarded(cls, hwnd, verify=True, max_candidates=4):
+        pid = _hwnd_pid(hwnd)
+        if state['pid'] != pid:
+            state.update(pid=pid, ok=False, fails=0)
+        if state['ok']:
+            return True
+        if state['fails'] >= 3:
+            return False
+        try:
+            result = orig(cls, hwnd, verify=verify, max_candidates=max_candidates)
+        except TypeError:
+            result = orig(hwnd, verify=verify, max_candidates=max_candidates)
+        if result:
+            state['ok'] = True
+            _log("gate 已物化（pid=%s），本进程不再重复写内存" % pid)
+        else:
+            state['fails'] += 1
+            if state['fails'] >= 3:
+                _log("gate 连续 %d 次未物化（pid=%s），停止重试，避免触发风控" % (state['fails'], pid))
+        return bool(result)
+
+    AccessibilityGate._hot_activate_accessibility = classmethod(guarded)
+    _log("gate 一次性保护已安装（每进程最多 3 次，成功即停）")
+
+
 def apply():
     """打补丁；成功返回 True。幂等。"""
     global _APPLIED, UIA_GATE_DISABLED
@@ -370,6 +419,13 @@ def apply():
         except Exception:
             pass
         _log("config wechat.uiaGate=false：已禁用 UIA gate 热补丁（不再写微信进程内存）")
+    else:
+        # 同一个微信进程最多热激活 3 次：成功一次后不再重复写内存，
+        # 失败也不再无限重试。微信重启（pid 变化）后自动重新计数。
+        try:
+            _install_gate_once_guard(AccessibilityGate)
+        except Exception as exc:
+            _log("gate 一次性保护安装失败: %r" % (exc,))
 
     # 第五步：让 wechatauto 内部的 OpenProcess/CloseHandle 用上缓存句柄
     try:

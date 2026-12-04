@@ -326,6 +326,15 @@ class LoopMixin:
         hb_misses = 0
         while True:
             try:
+                # 登录态看门狗：微信被风控强制重新登录时，主窗会缩成登录窗。
+                # 这里只读窗口尺寸，发现掉线就写告警日志/文件（10 分钟去重）。
+                try:
+                    if not hasattr(self, '_login_watch'):
+                        import login_watch as _login_watch
+                        self._login_watch = _login_watch.LoginWatch(G.ROOT, G.log)
+                    self._login_watch.poll()
+                except Exception:
+                    pass
                 resting = False
                 uia_now = None
                 if not resting and G.SEND_STATE.get('active'):
