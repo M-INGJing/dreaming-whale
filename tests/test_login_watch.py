@@ -72,6 +72,14 @@ class LoginWatchTests(unittest.TestCase):
         w = self._watch()
         self.assertEqual(w.webhook, 'http://127.0.0.1:9/hook')
 
+    def test_login_assist_default_on(self):
+        self.assertTrue(self._watch().auto_assist)
+
+    def test_login_assist_can_be_disabled(self):
+        with open(os.path.join(self.root, 'config.json'), 'w', encoding='utf-8') as f:
+            json.dump({'wechat': {'loginAssist': False}}, f)
+        self.assertFalse(self._watch().auto_assist)
+
 
 if __name__ == '__main__':
     unittest.main()

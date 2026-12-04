@@ -51,22 +51,27 @@ def _wechat_windows():
     return out
 
 
-def _load_webhook(root):
+def _load_config(root):
     try:
         with open(os.path.join(root, 'config.json'), encoding='utf-8') as f:
             cfg = json.load(f)
-        return str((cfg.get('alerts') or {}).get('loginLostWebhook') or '')
     except Exception:
-        return ''
+        return '', True
+    alerts = cfg.get('alerts') or {}
+    wechat = cfg.get('wechat') or {}
+    webhook = str(alerts.get('loginLostWebhook') or '')
+    auto = wechat.get('loginAssist', True)
+    return webhook, bool(auto)
 
 
 class LoginWatch:
     def __init__(self, root, log):
         self.root = root
         self.log = log
-        self.webhook = _load_webhook(root)
+        self.webhook, self.auto_assist = _load_config(root)
         self.state = None          # True=已登录；False=掉线；None=未知
         self.last_alert = 0.0
+        self.last_assist = 0.0
         self.alert_dir = os.path.join(root, 'data', 'alerts')
 
     def _alert(self, reason, detail):
@@ -97,6 +102,36 @@ class LoginWatch:
                     self.webhook, data=body,
                     headers={'Content-Type': 'application/json'})
                 urllib.request.urlopen(req, timeout=5).close()
+            except Exception:
+                pass
+        self._maybe_assist()
+
+    def _maybe_assist(self):
+        """掉线后自动跑一次登录助手（点『我知道了』→『进入微信』）。
+
+        默认开启（wechat.loginAssist），30 分钟内最多一次，避免反复点击。
+        手机确认那一步还是需要人，助手只负责把按钮点掉并等待。
+        """
+        if not self.auto_assist:
+            return
+        now = time.time()
+        if now - self.last_assist < 1800:
+            return
+        self.last_assist = now
+        try:
+            import threading
+            threading.Thread(target=self._run_assist, daemon=True).start()
+        except Exception:
+            pass
+
+    def _run_assist(self):
+        try:
+            import login_assist
+            self.log('登录助手：自动点掉提示并点「进入微信」…')
+            login_assist.assist_once(log=self.log)
+        except Exception as exc:
+            try:
+                self.log('登录助手失败：%r' % (exc,))
             except Exception:
                 pass
 
