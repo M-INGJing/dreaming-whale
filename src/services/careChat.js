@@ -1,6 +1,7 @@
 'use strict';
 
 const care = require('./care');
+const life = require('./life');
 
 // 演示模式 / 模型失败时用兜底台词；记住上一次，避免连着说同一句。
 let lastTemplate = '';
@@ -76,11 +77,21 @@ async function careForChat(runtime, chatId) {
     return { ok: true, text, mock: true, hour, mode };
   }
 
+  // 分享模式优先说她今天真实发生的事（来自 life 日程），不要随机编
+  let lifeEvents = [];
+  if (mode === 'share') {
+    try { lifeEvents = life.eventsToday(runtime.config || {}) || []; } catch { lifeEvents = []; }
+  }
+
   const generate = async (m) => {
     const { system, user } = care.buildCarePrompt({
       persona: personaCfg, recent, name, hour, mode: m,
     });
-    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }] });
+    let material = user;
+    if (m === 'share' && lifeEvents.length) {
+      material += '\n\n【你今天的事（挑一件分享，不要罗列）】\n- ' + lifeEvents.slice(-3).join('\n- ');
+    }
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: material }] });
     return care.cleanCareText(raw);
   };
 

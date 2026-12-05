@@ -127,6 +127,17 @@ const FIELDS = {
   // ---- 管理员 / 主动搭话 ----
   'admin.minutes': { type: 'int', min: 1, max: 1440 },
   'care.enabled': { type: 'bool' },
+  'life.enabled': { type: 'bool' },
+  'life.profession': { type: 'string', max: 40 },
+  'life.travelEveryWeeks': { type: 'int', min: 1, max: 12 },
+  'life.shareWithChat': { type: 'bool' },
+  'life.chatWriteBack': { type: 'bool' },
+  'story.enabled': { type: 'bool' },
+  'story.title': { type: 'string', max: 40 },
+  'story.weekly': { type: 'bool' },
+  'story.episodeDueDay': { type: 'int', min: 0, max: 6 },
+  'story.useHotNews': { type: 'bool' },
+  'story.emotions': { type: 'bool' },
   'care.everyMinutes': { type: 'int', min: 1, max: 1440 },
 
   // ---- 联网 / 链接 ----

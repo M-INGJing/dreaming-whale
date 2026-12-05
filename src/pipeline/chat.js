@@ -19,6 +19,7 @@
  */
 const path = require('node:path');
 const persona = require('../persona');
+const life = require('../services/life');
 const features = require('../infra/features');
 const { matchMaster, isVerifiedOwner } = require('../core/master');
 const links = require('../adapters/links');
@@ -1089,9 +1090,16 @@ class Bot {
     // 提示词拆成两块：system 只放静态人设/规则/日期，尾部放这一轮会变的东西
     // （心情、说话人、字数、@、梗、联网资料、动作账本……），前缀缓存才不会被每轮打断。
     // features.staticSystem=false 时完全回到旧行为：所有内容都在 system，tail 为空串。
+    // 她自己的生活：当前在干嘛 + 今天的小事 + 本周剧（读文件，不调模型）
+    let lifeBlock = '';
+    try {
+      lifeBlock = life.blockFor(this.config, new Date(nowMs));
+    } catch (err) {
+      this.logger?.warn?.('[life] 状态注入失败 ' + describeError(err));
+    }
     const promptParts = persona.buildPromptParts({
       config: this.config,
-      msg: { ...msg, senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, linkText, discussion, groupStyleText, fight, fightDirty, fightOnMaster, voiceRequested, replyToName: msg.replyToName, ts: nowMs },
+      msg: { ...msg, lifeState: Boolean(lifeBlock), senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, linkText, discussion, groupStyleText, fight, fightDirty, fightOnMaster, voiceRequested, replyToName: msg.replyToName, ts: nowMs },
       profile,
       // 记忆不再进 system：人物卡/事件/摘要统一放最后一条 user 消息（mem.block）
       notes: [],
@@ -1107,6 +1115,7 @@ class Bot {
     // 桥接状态接在本轮状态最后一行；旧行为路径（tail 为空）也照样带上
     const tail = [
       promptParts.tail,
+      lifeBlock,
       capabilities.block(this.config),
       capabilities.commandAbilities(this.config),
       capabilities.recentBlock(this.config, now),
@@ -1120,7 +1129,11 @@ class Bot {
       this.logger?.warn('[bili] 注入失败 ' + describeError(err));
     }
     const selfBlock = selfCard.blockFor(this.config);
-    const memoryBlock = [mem.block, mem.relationsBlock, selfBlock, biliBlock].filter(Boolean).join('\n\n');
+    let recentLife = '';
+    try {
+      recentLife = life.recentBlock(this.config);
+    } catch { recentLife = ''; }
+    const memoryBlock = [mem.block, mem.relationsBlock, selfBlock, recentLife, biliBlock].filter(Boolean).join('\n\n');
     const turns = this.buildTurns({ ...msg, ts: nowMs }, historyForTurns, memoryBlock, tail);
 
     // 预算：system 只测量，不裁剪；dialogueBudget 默认 5,500，给裁剪窗口用。

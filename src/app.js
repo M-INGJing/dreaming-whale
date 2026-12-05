@@ -225,6 +225,14 @@ function createRuntime({ root = path.resolve(__dirname, '..'), env = process.env
   } catch (err) {
     logger.warn('漂移监测启动失败（不影响聊天）：' + describeError(err));
   }
+  // 她的一天 + 《AI打工实录》：每天生成日程、归档昨天、推进创作阶段
+  try {
+    const { createLifeScheduler } = require('./services/lifeScheduler');
+    runtime.lifeScheduler = createLifeScheduler({ runtime, logger: child('life') });
+    runtime.lifeScheduler.start();
+  } catch (err) {
+    logger.warn('日程调度启动失败（不影响聊天）：' + describeError(err));
+  }
   // 能力执行：她在回复里写 [[cap:id]]，内核在后台替她做（逛 B 站 / 写日记…）
   try {
     const capabilities = require('./services/capabilities');

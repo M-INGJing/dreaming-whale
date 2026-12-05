@@ -1179,7 +1179,7 @@ function buildLegacySystem({ config, msg, profile, notes = [], noteReminders = [
   // 【此刻】以前每条消息都塞「你在泡脚 / 你在收拾房间」，她就句句拿这个开场（「我刚泡完脚，手还湿着呢」），
   // 人机感很重。现在只给时间；「在干嘛」按小时抽样，最多给一次当背景，并且明确要求不要说出来。
   const activityRoll = hashNum(dayIndex(now) * 24 + now.getHours() + 7);
-  const showActivity = activityRoll < 0.22;
+  const showActivity = !msg.lifeState && activityRoll < 0.22;
   if (showActivity) {
     lines.push(`【此刻】现在是${nowPhrase(now)}。你此刻大概${activity}——这只是背景；对方明确问「你在干嘛」再答，别主动说、别拿它开场。`);
   } else {

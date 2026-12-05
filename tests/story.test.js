@@ -1,0 +1,98 @@
+'use strict';
+
+/**
+ * 《AI打工实录》：bible / 单集档案 / 阶段推进 / 发布存档 / 提示词。
+ */
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
+
+const story = require('../src/services/story');
+
+function tmpConfig() {
+  const dataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-story-'));
+  return { paths: { dataDir }, story: { enabled: true } };
+}
+
+function fakeRuntime(config, reply) {
+  return {
+    config,
+    llm: {
+      isMock: false,
+      complete: async () => reply,
+    },
+  };
+}
+
+test('没有 bible 时给种子并按项目定调', () => {
+  const config = tmpConfig();
+  const bible = story.ensureBible(config);
+  assert.equal(bible.title, 'AI打工实录');
+  assert.equal(bible.tone, '轻喜剧 / 治愈 / 不要太负面');
+  assert.match(bible.characters.map((c) => c.name).join(','), /阿鲸/);
+  assert.ok(bible.toneRules.length >= 3);
+  assert.ok(fs.existsSync(story.biblePath(config)));
+});
+
+test('idea：模型 JSON 能解析，坏输出走兜底', async () => {
+  const config = tmpConfig();
+  const inputs = { bible: story.ensureBible(config), continuity: [], last: null, bilibili: [], chat: [], news: [], self: {} };
+  const good = await story.idea(fakeRuntime(config, '```json\n{"title":"第1集·去便利店打工","logline":"阿鲸卖关东煮","theme":"被认出来也不错"}\n```'), inputs);
+  assert.equal(good.title, '第1集·去便利店打工');
+  const bad = await story.idea(fakeRuntime(config, '对不起我不会'), inputs);
+  assert.match(bad.title, /第1集/);
+  assert.ok(bad.logline.length > 0);
+});
+
+test('outline：产出大纲/分镜/伏笔', async () => {
+  const config = tmpConfig();
+  const inputs = { bible: story.ensureBible(config), continuity: ['第1集：卖关东煮'], last: null, bilibili: [], chat: [], news: [], self: {} };
+  const reply = JSON.stringify({
+    outline: ['1. 应聘', '2. 翻车', '3. 圆场'],
+    scenes: [{ no: 1, beat: '门口念招聘', shot: '近景', dialog: '招人？', mood: '好笑' }],
+    continuity: { callbacks: ['第1集说过关东煮'], callbacksSet: ['工牌贴纸→第3集'] },
+  });
+  const out = await story.outline(fakeRuntime(config, reply), inputs, { title: '第2集' });
+  assert.equal(out.outline.length, 3);
+  assert.equal(out.scenes[0].beat, '门口念招聘');
+  assert.deepEqual(out.continuity.callbacksSet, ['工牌贴纸→第3集']);
+});
+
+test('advance：逐阶段推进，发布只存档并写前情', () => {
+  const config = tmpConfig();
+  let ep = story.advance(config, 1, 'outline', {
+    title: '第1集·便利店', logline: '阿鲸卖关东煮', theme: '被认出来也不错',
+    outline: ['1. 应聘'], scenes: [{ no: 1, beat: '门口' }],
+  });
+  assert.equal(ep.stage, 'outline');
+  assert.equal(ep.progress > 0, true);
+  ep = story.advance(config, 1, 'publish', { mood: '紧张' });
+  assert.ok(ep.publishedAt);
+  assert.ok(ep.views > 0);
+  assert.match(story.readContinuity(config, 3).join('\n'), /第1集/);
+  ep = story.advance(config, 1, 'review', { retro: '这次流程顺多了' });
+  assert.equal(ep.status, 'done');
+  assert.equal(ep.retro, '这次流程顺多了');
+  assert.equal(story.loadEpisode(config, 1).retro, '这次流程顺多了');
+});
+
+test('blockFor：给聊天用的本周剧状态', () => {
+  const config = tmpConfig();
+  assert.equal(story.blockFor(config), '');
+  story.advance(config, 2, 'storyboard', { title: '第2集·火锅店', blocked: '配音台词没想好' });
+  const line = story.blockFor(config);
+  assert.match(line, /第2集/);
+  assert.match(line, /分镜/);
+  assert.match(line, /配音台词没想好/);
+});
+
+test('nextEpisodeNo：发布完的集数往后排', () => {
+  const config = tmpConfig();
+  assert.equal(story.nextEpisodeNo(config), 1);
+  story.advance(config, 1, 'outline', { title: '第1集' });
+  story.advance(config, 1, 'publish');
+  story.advance(config, 1, 'review');
+  assert.equal(story.nextEpisodeNo(config), 2);
+});

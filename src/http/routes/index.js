@@ -19,6 +19,7 @@ const modules = [
   require('./budget'),
   require('./memory'),
   require('./bili'),
+  require('./life'),
   require('./capabilities'),
 ];
 

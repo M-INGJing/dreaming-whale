@@ -27,6 +27,8 @@ const SYSTEM = [
   '3. 如果给了「今天已经写过的内容」，请把它当作草稿：保留仍然重要的细节，自然地接上新内容，不要重复开头、不要重复同一句评价。',
   '4. self（只给自己看）：80~200 字，写今天对自己偏好的新发现、或者今天不想看/不想聊的原因。',
   '5. 两段都用第一人称，语气和平时聊天一致；不要写「用户/主人说」这种第三人称转述；不要用列表/编号。',
+  '6. 如果给了「她今天自己的生活/创作」，一定要写进去：今天推进到哪、卡在哪、出门做了什么、心情如何；',
+  '   没有视频素材时就只写生活与创作，不要编造没发生的事；创作可以吐槽、可以烦，但整体别丧。',
 ].join('\n');
 
 function statePath(config) {
@@ -112,6 +114,17 @@ function parseModelOutput(raw) {
  */
 async function writeRound(opts = {}) {
   const { config, llm, logger, date = new Date(), watched = [], chatDigest = '' } = opts;
+    // 她自己的生活/创作：调用方可传，也可在这里读盘（读不到就当没有）
+    let lifeDay = opts.life;
+    if (lifeDay === undefined) {
+      try { lifeDay = require('../life').loadDay(config, date); } catch { lifeDay = null; }
+    }
+    let storyState = opts.story;
+    if (storyState === undefined) {
+      try { storyState = require('../story').latestEpisode(config); } catch { storyState = null; }
+    }
+    const lifeEvents = (lifeDay && Array.isArray(lifeDay.events)) ? lifeDay.events.map((e) => (e && e.text ? e.text : String(e))).filter(Boolean) : [];
+    const hasLife = lifeEvents.length > 0 || Boolean(storyState && storyState.updatedAt);
   const source = opts.source === 'chat' ? 'chat' : 'watch';
   const manual = opts.manual === true;
   const cfg = (config && config.bili && config.bili.diary) || {};
@@ -123,7 +136,7 @@ async function writeRound(opts = {}) {
   if (!fresh.length) {
     // 聊天触发的更新：没有新视频也可以把「今天聊到的」写进去，但要和上次更新隔开。
     // 手动执行（能力页「现在执行一次」/ 明确让她写）不受冷却限制：那是用户此刻就要。
-    if (source !== 'chat' || !hasChat) {
+    if (!(source === 'chat' && hasChat) && !hasLife) {
       return { ownerChars: 0, selfChars: 0, usedModel: false, rewritten: false, source, skipped: 'no_new_video' };
     }
     const gap = Math.max(0, Number(cfg.chatMinGapMinutes) || 0);
@@ -154,6 +167,9 @@ async function writeRound(opts = {}) {
       fresh.length ? '这一轮新看的：\n' + materialsText(fresh) : '这一轮没有新视频：主要是聊天，请把聊天里的感想写进去。',
       titleLine(titles),
       chatDigest ? '今天聊到的事（素材：只当背景，不要逐条复述、不要引用原话）：\n' + chatDigest : '',
+        lifeEvents.length ? '她今天自己的生活（挑着写进日记，不要罗列）：\n- ' + lifeEvents.slice(-5).join('\n- ') : '',
+        (lifeDay && lifeDay.theme) ? '今天她的主题：' + lifeDay.theme + '（' + (lifeDay.weekday || '') + '）' : '',
+        storyState ? ('本周剧：第' + storyState.no + '集 ' + (storyState.title || '') + '，阶段 ' + (storyState.stage || '') + (storyState.blocked ? '，卡在：' + storyState.blocked : '') + (storyState.mood ? '｜她的情绪：' + storyState.mood : '')) : '',
       previousSelf ? '今天给自己的日记已经写过：' + previousSelf.slice(0, 400) : '',
     ].filter(Boolean).join('\n\n');
     try {
