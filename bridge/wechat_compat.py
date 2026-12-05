@@ -292,34 +292,30 @@ def _gate_disabled_by_config():
 
 
 def _install_gate_once_guard(AccessibilityGate):
-    """同一个微信进程最多热激活 3 次；成功一次后不再写内存。
+    """树已经在就不写；不在才允许写，同一窗口最多连续失败 3 次。
 
     背景：每写一次 gate 字节都是一次「改微信进程内存」，微信的异常检测会累积。
-    树物化之后字节已经是 1，再写没有意义，所以成功即停；失败也只在当次
-    进程里最多重试 3 次（避免像 11-23 那样一小时写几百次触发风控）。
+    但微信重新登录/重建窗口会把 gate 字节归零（日志：
+    "UIA 子控件不可见（gate byte 可能已归零）"），这时必须允许再写一次。
+    所以判据是「控件树在不在」，而不是「本进程写过没有」。
     """
     raw = AccessibilityGate.__dict__.get('_hot_activate_accessibility')
     orig = getattr(raw, '__func__', raw)
     if not callable(orig):
         return
-    state = {'pid': None, 'ok': False, 'fails': 0}
+    state = {'hwnd': None, 'fails': 0}
 
-    def _hwnd_pid(hwnd):
+    def _tree_present(hwnd):
         try:
-            import ctypes
-            import ctypes.wintypes as wt
-            pid = wt.DWORD(0)
-            ctypes.windll.user32.GetWindowThreadProcessId(
-                wt.HWND(int(hwnd)), ctypes.byref(pid))
-            return int(pid.value) or 0
+            return bool(AccessibilityGate._mmui_present(hwnd, timeout=0.3))
         except Exception:
-            return 0
+            return False
 
     def guarded(cls, hwnd, verify=True, max_candidates=4):
-        pid = _hwnd_pid(hwnd)
-        if state['pid'] != pid:
-            state.update(pid=pid, ok=False, fails=0)
-        if state['ok']:
+        key = int(hwnd)
+        if state['hwnd'] != key:
+            state.update(hwnd=key, fails=0)
+        if _tree_present(hwnd):
             return True
         if state['fails'] >= 3:
             return False
@@ -328,16 +324,17 @@ def _install_gate_once_guard(AccessibilityGate):
         except TypeError:
             result = orig(hwnd, verify=verify, max_candidates=max_candidates)
         if result:
-            state['ok'] = True
-            _log("gate 已物化（pid=%s），本进程不再重复写内存" % pid)
+            state['fails'] = 0
+            _log("gate 已物化（hwnd=%s），不重复写内存" % key)
         else:
             state['fails'] += 1
             if state['fails'] >= 3:
-                _log("gate 连续 %d 次未物化（pid=%s），停止重试，避免触发风控" % (state['fails'], pid))
+                _log("gate 连续 %d 次未物化（hwnd=%s），停止重试，避免触发风控"
+                     % (state['fails'], key))
         return bool(result)
 
     AccessibilityGate._hot_activate_accessibility = classmethod(guarded)
-    _log("gate 一次性保护已安装（每进程最多 3 次，成功即停）")
+    _log("gate 保护已安装（树在就不写；每窗口最多连续失败 3 次）")
 
 
 def apply():
