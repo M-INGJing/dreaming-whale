@@ -205,30 +205,119 @@ function pickTemplate(rng = Math.random, avoid = '') {
  * 生成「主动搭话」用的提示词。
  * 参考最近聊过什么：别重复、接着话头问，比干巴巴一句「在干啥」自然。
  */
-function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null } = {}) {
+/**
+ * 搭话里禁止出现的泛泛问候（模型最容易偷懒的几句）
+ */
+const CARE_BAN_TERMS = ['吃了没', '吃饭了吗', '吃了吗', '在忙吗', '在干嘛', '在干啥', '干嘛呢', '今天过得怎么样'];
+
+function careTimePart(hour) {
+  if (!Number.isFinite(hour)) return '';
+  return hour < 6 ? '凌晨' : hour < 11 ? '早上' : hour < 14 ? '中午' : hour < 18 ? '下午' : hour < 23 ? '晚上' : '深夜';
+}
+
+/**
+ * 这轮搭话走哪种模式：
+ *   continue = 接对方最近说过的事；
+ *   share    = 不接话，主动分享自己的一件事/念头。
+ * 最近没有对方发言时只能分享（否则必然变成泛泛问候）。
+ */
+function pickCareMode(rng = Math.random, recentUserCount = 0) {
+  if (!Number(recentUserCount)) return 'share';
+  return rng() < 0.55 ? 'continue' : 'share';
+}
+
+function careTextTooGeneric(text) {
+  const t = String(text || '');
+  return CARE_BAN_TERMS.some((w) => t.includes(w));
+}
+
+/** 字符二元组 Jaccard，用来判断两条搭话是不是太像 */
+function textSimilarity(a, b) {
+  const grams = (s) => {
+    const t = String(s || '').replace(/\s+/g, '');
+    const out = new Set();
+    for (let i = 0; i < t.length - 1; i += 1) out.add(t.slice(i, i + 2));
+    return out;
+  };
+  const ga = grams(a);
+  const gb = grams(b);
+  if (!ga.size || !gb.size) return 0;
+  let inter = 0;
+  for (const g of ga) if (gb.has(g)) inter += 1;
+  return inter / (ga.size + gb.size - inter);
+}
+
+/** recent 既接受字符串数组（旧接口），也接受 {who,text,hour} 结构化消息 */
+function formatRecent(recent, limit = 14, extraUser = 6) {
+  const arr = (recent || []).slice();
+  if (!arr.length) return '';
+  const tail = arr.slice(-limit);
+  const tailSet = new Set(tail);
+  // 机器人一轮会发多条气泡，最近 14 条可能只剩自己的话；
+  // 更早的对方发言补进来，避免「刚聊过的事看不见」。
+  const olderUser = arr.slice(0, Math.max(0, arr.length - limit))
+    .filter((item) => item && item.who === '对方' && !tailSet.has(item))
+    .slice(-Math.max(0, extraUser));
+  const rows = olderUser.map((item) => ({ item, early: true }))
+    .concat(tail.map((item) => ({ item, early: false })));
+  return rows.map(({ item, early }) => {
+    if (typeof item === 'string') return item;
+    const who = String((item && item.who) || '') || '对方';
+    const hour = Number(item && item.hour);
+    const when = Number.isFinite(hour) ? String(hour).padStart(2, '0') + ':00 ' : '';
+    const tag = early ? '（更早）' : '';
+    return when + who + '：' + tag + String((item && item.text) || '').slice(0, 60);
+  }).join('\n');
+}
+
+/**
+ * 生成「主动搭话」用的提示词。
+ *
+ * mode='continue'：必须接对方最近说的具体事，禁止「吃了没/在忙吗」这类泛问候；
+ * mode='share'：不提问，主动分享自己今天的一件小事/念头。
+ */
+function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, mode = 'continue' } = {}) {
   const who = String(persona.name || '鲸鲸');
   const master = String(persona.ownerName || '主人');
-  const lines = [
-    `你叫${who}，现在是你自己主动找人说话（对方没先开口）。`,
-    `对方叫「${name || master}」。`,
-    '目的很简单：自然地问候一下，关心对方此刻的状态。',
-    '',
-    '要求：',
-    '- 一句话，8~20 个字，像真人随手发的一条微信。',
-    '- 可以是「在干啥呢」「吃了吗」「今天过得怎么样」这种感觉，但不要每次都说同一句，也别总问累不累。',
-    '- 可以顺着最近聊的内容接一句，但别翻旧账、别追问隐私。',
+  const shared = [
+    '你叫' + who + '，现在是你自己主动找人说话（对方没先开口）。',
+    '对方叫「' + (name || master) + '」。',
+    '只输出一句话（8~24 个字），像真人随手发的一条微信。',
     '- 不要自我介绍，不要说「我是 AI / 模型」，不要解释为什么找他。',
-    '- 不要用颜文字堆砌，最多一个；不要用「~」。',
-    '- 只输出这一句话本身。',
+    '- 不要用颜文字堆砌（最多一个），不要用「~」。',
+    '- 只输出这一句话本身，不要引号，不要换行。',
   ];
-  if (Number.isFinite(hour)) {
-    const part = hour < 6 ? '凌晨' : hour < 11 ? '早上' : hour < 14 ? '中午' : hour < 18 ? '下午' : hour < 23 ? '晚上' : '深夜';
-    lines.push(`- 现在是${part}，语气跟这个时间搭一点。`);
+  const part = careTimePart(hour);
+  if (part) shared.push('- 现在是' + part + '，语气跟这个时间搭一点。');
+
+  const lines = mode === 'share'
+    ? shared.concat([
+      '',
+      '这次不要问候、不要提问，主动分享你自己：',
+      '- 讲一件你「今天做过的 / 看到的 / 想到的」小事，用你的人设口吻，具体一点。',
+      '- 不要问对方问题，不要索取回应；可以带一句自己的感受。',
+      '- 不要出现这些词：' + CARE_BAN_TERMS.join(' / ') + '。',
+    ])
+    : shared.concat([
+      '',
+      '这次要接住对方最近说的话，不是泛泛问候：',
+      '- 先从下面「最近对话」里挑一个对方提到的具体东西（吃了什么、在做什么、提到的事或情绪），一句话接上去。',
+      '- 必须落到那个具体细节上（比如对方说吃了火锅，就聊火锅），不许换成泛泛的问候。',
+      '- 不要出现这些词：' + CARE_BAN_TERMS.join(' / ') + '。',
+      '- 不要重复你最近已经说过的搭话，不要追问隐私。',
+    ]);
+
+  const recentText = formatRecent(recent);
+  let user;
+  if (!recentText) {
+    user = mode === 'share'
+      ? '你们有一阵没说话了。直接分享你的一件小事，不要提问。'
+      : '你们有一阵没说话了。这次改成主动分享你自己的一件小事，不要提问。';
+  } else {
+    user = '最近对话（旧→新）：\n' + recentText;
+    if (mode === 'share') user += '\n\n（这次不要接上面的话，讲你自己的事。）';
   }
-  const user = recent.length
-    ? '最近你们聊的（旧→新，只用来参考语气和话题，别复述）：\n' + recent.slice(-8).join('\n')
-    : '你们有一阵没说话了。';
-  return { system: lines.join('\n'), user };
+  return { system: lines.join('\n'), user, mode };
 }
 
 /** 清理模型输出：先取第一行，再去掉引号 / 波浪号 */
@@ -380,6 +469,12 @@ function careDecide(config, { contacts = null, lastSentTs = 0, sentToday = 0, ac
 }
 
 module.exports = {
+  formatRecent,
+  CARE_BAN_TERMS,
+  pickCareMode,
+  careTextTooGeneric,
+  textSimilarity,
+  careTimePart,
   parseClock,
   parseWindow,
   parseWindows,

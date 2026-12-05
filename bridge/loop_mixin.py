@@ -69,6 +69,9 @@ class LoopMixin:
             last_ts = float(st.get('lastTs') or 0)
             today = G.time.strftime('%Y-%m-%d')
             sent = int(st.get('count') or 0) if st.get('day') == today else 0
+            if float(st.get('backoffUntil') or 0) > G.time.time():
+                G.log_throttled('care-backoff', '主动搭话退避中（上次发送失败）', ttl=600)
+                continue
             base = self.bot_url.rsplit('/webhook', 1)[0]
             active = []
             if G.CARE_QUIET_MIN > 0:
@@ -100,12 +103,21 @@ class LoopMixin:
             if not text:
                 continue
             G.log('主动搭话 →', name, text[:30])
+            # 先记账再发送：发送过程中崩溃/卡死也不会在下一分钟重复生成同一类话
+            save_state({'lastTs': G.time.time(), 'day': today, 'count': sent})
             try:
                 ok = self.send_text(text, name, u)
-                save_state({'lastTs': G.time.time(), 'day': today, 'count': sent + (0 if ok is False else 1)})
+                if ok is False:
+                    # 失败退避 15 分钟，避免「每分钟重试 + 每次重新生成」刷屏
+                    save_state({'lastTs': G.time.time(), 'day': today, 'count': sent,
+                                'backoffUntil': G.time.time() + 900})
+                    G.log('主动搭话发送失败，15 分钟后再试')
+                else:
+                    save_state({'lastTs': G.time.time(), 'day': today, 'count': sent + 1})
             except Exception as e:
                 G.log('主动搭话发送失败：', repr(e))
-                save_state({'lastTs': G.time.time(), 'day': today, 'count': sent})
+                save_state({'lastTs': G.time.time(), 'day': today, 'count': sent,
+                            'backoffUntil': G.time.time() + 900})
 
     def battery_watch(self):
         while True:
@@ -149,24 +161,21 @@ class LoopMixin:
         now = G.time.time()
         if not force and now - self._UIA_READY['ts'] < 30:
             return self._UIA_READY
-        # 同一个微信进程最多预热 3 次：预热会往微信进程写 gate 字节，
-        # 无限重试是风控特征（11-22 曾一小时写几百次）。失败 3 次后本进程不再试。
-        _state = self.__dict__.setdefault('_UIA_TRY', {'pid': 0, 'n': 0})
+        # 同一个微信窗口最多预热 3 次：预热会往微信进程写 gate 字节，
+        # 无限重试是风控特征（11-22 曾一小时写几百次）。窗口换掉（重登录）后重新计数。
+        _state = self.__dict__.setdefault('_UIA_TRY', {'hwnd': 0, 'n': 0})
         try:
             _h = int(self.ACCOUNT.get('hwnd') or 0) or self.find_weixin_hwnd()
-            _pid = 0
-            if _h:
-                import win32process as _wp
-                _pid = int(_wp.GetWindowThreadProcessId(_h)[1])
         except Exception:
-            _pid = 0
-        if _pid and _state.get('pid') != _pid:
-            _state.update(pid=_pid, n=0)
-        if _pid and _state.get('pid') == _pid and _state.get('n', 0) >= 3:
+            _h = 0
+        _key = int(_h or 0)
+        if _key and _state.get('hwnd') != _key:
+            _state.update(hwnd=_key, n=0)
+        if _key and _state.get('hwnd') == _key and _state.get('n', 0) >= 3:
             if not self._UIA_READY.get('msg'):
                 self._UIA_READY.update({
                     'ok': False,
-                    'msg': 'UIA 预热连续失败 3 次（pid=%s），本进程停止重试，避免触发风控' % _pid})
+                    'msg': 'UIA 预热连续失败 3 次（hwnd=%s），本窗口停止重试，避免触发风控' % _key})
             return self._UIA_READY
         prefer = 0
         try:
@@ -182,7 +191,7 @@ class LoopMixin:
         except Exception:
             msg = 'UIA 自检失败'
         self._UIA_READY.update({'ts': now, 'ok': bool(res.get('ok')), 'msg': msg, 'res': res})
-        if _pid and _state.get('pid') == _pid:
+        if _key and _state.get('hwnd') == _key:
             if res.get('ok'):
                 _state['n'] = 0
             else:
