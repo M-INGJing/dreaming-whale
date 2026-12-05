@@ -396,6 +396,10 @@ function closeDay(config, date = new Date(), opts = {}) {
     ensureDir(summariesPath(config));
     fs.writeFileSync(summariesPath(config), rows.slice(-SUMMARY_MAX_LINES).join('\n') + '\n', 'utf8');
   } catch { /* 摘要写失败不影响主流程 */ }
+  // 月度归档（data/life/YYYY-MM.md）：翻旧账时按天能看到一句摘要
+  try {
+    appendLine(path.join(dirOf(config), `${day.date.slice(0, 7)}.md`), `- ${summary}`, 0);
+  } catch { /* 归档失败不影响主流程 */ }
   // 写进 self-card
   try {
     const selfCard = require('../memory/selfCard');

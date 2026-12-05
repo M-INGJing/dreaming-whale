@@ -96,3 +96,50 @@ test('nextEpisodeNo：发布完的集数往后排', () => {
   story.advance(config, 1, 'review');
   assert.equal(story.nextEpisodeNo(config), 2);
 });
+
+test('advance 把关键节点写进当天生活事件', () => {
+  const config = tmpConfig();
+  story.advance(config, 3, 'outline', { title: '第3集·便利店' });
+  const life = require('../src/services/life');
+  const events = life.eventsToday(config);
+  assert.ok(events.some((e) => e.includes('第3集大纲定了')), '大纲节点要留档');
+  story.advance(config, 3, 'publish');
+  story.advance(config, 3, 'review', { retro: '这次顺多了' });
+  const after = life.eventsToday(config);
+  assert.ok(after.some((e) => e.includes('发布了第3集')), '发布要留档');
+  assert.ok(after.some((e) => e.includes('复盘')), '复盘要留档');
+});
+
+test('tick：周一到周五把一集从大纲推到复盘', async () => {
+  const config = tmpConfig();
+  const ideaReply = '```json\n{"title":"第1集·便利店","logline":"阿鲸卖关东煮","theme":"被认出来也不错"}\n```';
+  const outlineReply = JSON.stringify({
+    outline: ['1. 应聘', '2. 翻车', '3. 圆场'],
+    scenes: [{ no: 1, beat: '门口', shot: '近景', dialog: '招人？', mood: '好笑' }],
+    continuity: { callbacks: [], callbacksSet: ['工牌贴纸'] },
+  });
+  const runtime = {
+    config,
+    llm: {
+      isMock: false,
+      complete: async ({ system }) => (String(system).includes('选题') ? ideaReply : outlineReply),
+    },
+  };
+  const inputs = { bible: story.ensureBible(config), continuity: [], last: null, bilibili: [], chat: [], news: [], self: {} };
+  const days = [
+    new Date(2026, 11, 7), // 周一
+    new Date(2026, 11, 8), // 周二
+    new Date(2026, 11, 9), // 周三
+    new Date(2026, 11, 10), // 周四
+    new Date(2026, 11, 11), // 周五
+  ];
+  const out1 = await story.tick(runtime, days[0], { inputs });
+  assert.equal(out1.changed, true);
+  assert.equal(story.loadEpisode(config, 1).stage, 'outline');
+  for (const d of days.slice(1)) await story.tick(runtime, d, { inputs });
+  const ep = story.loadEpisode(config, 1);
+  assert.equal(ep.stage, 'review');
+  assert.ok(ep.publishedAt, '周五要发布存档');
+  assert.equal(ep.status, 'done');
+  assert.match(story.readContinuity(config, 3).join('\n'), /第1集/);
+});

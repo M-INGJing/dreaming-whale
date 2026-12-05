@@ -46,7 +46,7 @@ function createLifeScheduler({ runtime, logger } = {}) {
       }
       if (config.story && config.story.enabled !== false) {
         try {
-          const out = await story.tick(runtime);
+          const out = await story.tick(runtime, new Date());
           if (out && out.changed) logger?.info?.('[story] ' + out.message);
         } catch (err) {
           logger?.warn?.('[story] 推进失败：' + (err && err.message));

@@ -90,3 +90,14 @@ test('recentBlock 拼最近生活摘要', () => {
   assert.match(block, /【你最近的生活】/);
   assert.match(block, /火锅店选题/);
 });
+
+test('closeDay 同时写月度归档', () => {
+  const config = tmpConfig();
+  const now = new Date(2026, 11, 7, 10, 0, 0);
+  life.ensureDay(config, now);
+  life.recordEvent(config, '第7集分镜画完了', now, 'life');
+  life.closeDay(config, now);
+  const monthFile = path.join(config.paths.dataDir, 'life', '2026-12.md');
+  assert.ok(fs.existsSync(monthFile));
+  assert.match(fs.readFileSync(monthFile, 'utf8'), /第7集分镜画完了/);
+});

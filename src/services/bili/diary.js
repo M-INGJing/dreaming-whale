@@ -29,6 +29,8 @@ const SYSTEM = [
   '5. 两段都用第一人称，语气和平时聊天一致；不要写「用户/主人说」这种第三人称转述；不要用列表/编号。',
   '6. 如果给了「她今天自己的生活/创作」，一定要写进去：今天推进到哪、卡在哪、出门做了什么、心情如何；',
   '   没有视频素材时就只写生活与创作，不要编造没发生的事；创作可以吐槽、可以烦，但整体别丧。',
+    '7. 「她今天（日程事实）」优先于视频与聊天：先写今天推进到哪、出门做了什么，再补充视频/聊天。',
+    '8. 日程说出门（旅行/逛展/散步）就必须写出门，禁止写成「窝在家/没出门/哪也没去」；冲突时以日程为准。',
 ].join('\n');
 
 function statePath(config) {
@@ -124,6 +126,8 @@ async function writeRound(opts = {}) {
       try { storyState = require('../story').latestEpisode(config); } catch { storyState = null; }
     }
     const lifeEvents = (lifeDay && Array.isArray(lifeDay.events)) ? lifeDay.events.map((e) => (e && e.text ? e.text : String(e))).filter(Boolean) : [];
+    let lifeBlockText = '';
+    try { lifeBlockText = require('../life').blockFor(config, date); } catch { lifeBlockText = ''; }
     const hasLife = lifeEvents.length > 0 || Boolean(storyState && storyState.updatedAt);
   const source = opts.source === 'chat' ? 'chat' : 'watch';
   const manual = opts.manual === true;
@@ -163,6 +167,7 @@ async function writeRound(opts = {}) {
   if (llm && !llm.isMock) {
     const material = [
       '日期：' + state.date + '，现在 ' + clockOf(date),
+        lifeBlockText ? '【她今天（日程事实，日记里必须写进去）】\n今天=' + String((lifeDay && lifeDay.theme) || '') + '\n' + lifeBlockText : '',
       previousOwner ? '今天已经写过的内容（草稿，请重写成一篇完整的）：\n' + previousOwner.slice(0, 1500) : '今天还没写过。',
       fresh.length ? '这一轮新看的：\n' + materialsText(fresh) : '这一轮没有新视频：主要是聊天，请把聊天里的感想写进去。',
       titleLine(titles),
@@ -183,6 +188,24 @@ async function writeRound(opts = {}) {
       });
       const parsed = parseModelOutput(raw);
       if (parsed) { owner = parsed.owner; self = parsed.self; usedModel = true; }
+      // 日程有出门，日记却写「窝在家」——这是事实冲突，带着纠正提示重写一次
+      const lifeOuting = /(旅行日|逛展|出门|小镇|美术馆|散步|在外面)/.test(lifeBlockText || '');
+      const atHome = /(窝在?家|没出门|哪也没去|一直在家|宅家)/;
+      if (parsed && lifeOuting && atHome.test(String(owner || ''))) {
+        try {
+          const fix = await llm.complete({
+            system: SYSTEM + (voice ? '\n' + voice : ''),
+            turns: [{ role: 'user', content: material + '\n\n【纠正】今天的日程明确写了出门（见「她今天」），不要写成窝在家/没出门；请重写一篇，保留其余细节。' }],
+            thinking: false,
+            maxTokens: Math.max(1600, Number(cfg.maxOutputTokens) || 2200),
+          });
+          const fixed = parseModelOutput(fix);
+          if (fixed && fixed.owner && !atHome.test(fixed.owner)) {
+            owner = fixed.owner;
+            self = fixed.self || self;
+          }
+        } catch { /* 重写失败就用原文 */ }
+      }
     } catch (err) {
       logger?.warn?.('[bili] 日记模型失败，用模板：' + ((err && (err.code || err.message)) || 'unknown'));
     }

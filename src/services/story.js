@@ -443,7 +443,19 @@ function advance(config, no, step, opts = {}) {
     ep.status = 'done';
   }
   ep.progress = Math.max(0, Math.min(1, (idx + 1) / STAGES.length));
-  return saveEpisode(config, ep);
+  const saved = saveEpisode(config, ep);
+  // 关键节点回写当天生活事件：她「做过的事」必须留档
+  try {
+    const life = require('./life');
+    if (stage === 'outline') {
+      life.recordEvent(config, `第${ep.no}集大纲定了：${ep.title}`, new Date(), 'story');
+    } else if (stage === 'publish') {
+      life.recordEvent(config, `发布了第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》`, new Date(), 'story');
+    } else if (stage === 'review') {
+      life.recordEvent(config, `第${ep.no}集复盘：${String(ep.retro || '').slice(0, 60)}`, new Date(), 'story');
+    }
+  } catch { /* 生活模块不可用不影响存档 */ }
+  return saved;
 }
 
 /** 当前阶段对应的下一步（日程用）。 */
@@ -459,16 +471,16 @@ function nextStage(ep) {
  * 映射：周一 大纲、周二 分镜、周三 生成、周四 配音+剪辑、周五 发布+复盘。
  * 幂等：阶段已经到位就跳过；上一集完成后周一自动开新一集（idea+outline）。
  */
-async function tick(runtime) {
+async function tick(runtime, now = new Date(), opts = {}) {
   const config = runtime.config;
-  const wd = new Date().getDay();
-  const targets = { 1: 'outline', 2: 'storyboard', 3: 'generate', 4: 'edit', 5: 'publish' };
+  const wd = new Date(now).getDay();
+  const targets = { 1: 'outline', 2: 'storyboard', 3: 'generate', 4: 'edit', 5: 'review' };
   const target = targets[wd];
   if (!target) return { changed: false, reason: 'weekend' };
   let ep = latestEpisode(config);
   if (!ep || ep.stage === 'review') {
     if (wd !== 1) return { changed: false, reason: 'no_active_episode' };
-    const inputs = await collectInputs(runtime);
+    const inputs = opts.inputs || await collectInputs(runtime);
     const ideaObj = await idea(runtime, inputs);
     const outlineObj = await outline(runtime, inputs, ideaObj);
     ep = advance(config, nextEpisodeNo(config), 'outline', {
