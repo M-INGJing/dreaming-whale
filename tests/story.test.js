@@ -167,3 +167,14 @@ test('上集卡点会进入这集的创作输入', () => {
   assert.match(text, /剧情梗/);
   assert.match(text, /有点烦/);
 });
+
+test('卡点会记情绪并写进生活事件', () => {
+  const config = tmpConfig();
+  const ep = story.advance(config, 5, 'voice', { title: '第5集', blocked: '配音台词没想好' });
+  assert.equal(ep.blocked, '配音台词没想好');
+  assert.equal(ep.mood, '有点烦');
+  const line = story.blockFor(config);
+  assert.match(line, /卡在：配音台词没想好/);
+  const life = require('../src/services/life');
+  assert.ok(life.eventsToday(config).some((e) => e.includes('第5集卡住了')));
+});

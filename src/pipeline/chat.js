@@ -1113,9 +1113,14 @@ class Bot {
     });
     const system = promptParts.system;
     // 桥接状态接在本轮状态最后一行；旧行为路径（tail 为空）也照样带上
+    let moodHint = '';
+    if (lifeBlock.includes('卡在')) {
+      moodHint = '（这周剧正卡着：对方问起就说一句卡在哪、有点烦，语气真实，但别丧，也别主动汇报。）';
+    }
     const tail = [
       promptParts.tail,
       lifeBlock,
+      moodHint,
       capabilities.block(this.config),
       capabilities.commandAbilities(this.config),
       capabilities.recentBlock(this.config, now),

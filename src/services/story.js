@@ -201,7 +201,7 @@ function blockFor(config) {
   }
   const stage = STAGE_NAMES[ep.stage] || ep.stage || '筹备';
   const title = ep.title || `第${ep.no}集`;
-  const extra = ep.blocked ? `，卡在：${ep.blocked}` : '';
+  const extra = ep.blocked ? `，卡在：${ep.blocked}` : (ep.mood ? `，心情：${ep.mood}` : '');
   const what = ep.logline ? `｜${String(ep.logline).slice(0, 60)}` : '';
   return `【这周剧】${title}（${stage}${extra}）${what}`;
 }
@@ -444,7 +444,11 @@ function advance(config, no, step, opts = {}) {
   if (Array.isArray(opts.outline)) ep.outline = opts.outline;
   if (Array.isArray(opts.scenes)) ep.scenes = opts.scenes;
   if (opts.continuity) ep.continuity = opts.continuity;
-  if (opts.blocked !== undefined) ep.blocked = String(opts.blocked || '');
+  if (opts.blocked !== undefined) {
+    ep.blocked = String(opts.blocked || '');
+    if (ep.blocked && !opts.mood) ep.mood = '有点烦';
+    if (!ep.blocked) ep.mood = opts.mood || ep.mood;
+  }
   if (opts.mood) ep.mood = String(opts.mood);
   if (stage === 'publish') {
     const prev = listEpisodes(config).filter((x) => Number(x.no) !== Number(ep.no));
@@ -477,6 +481,8 @@ function advance(config, no, step, opts = {}) {
       life.recordEvent(config, `发布了第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》，播放 ${ep.views}`, new Date(), 'story');
     } else if (stage === 'review') {
       life.recordEvent(config, `第${ep.no}集复盘：${String(ep.retro || '').slice(0, 60)}`, new Date(), 'story');
+    } else if (ep.blocked) {
+      life.recordEvent(config, `第${ep.no}集卡住了：${ep.blocked}`, new Date(), 'story');
     }
   } catch { /* 生活模块不可用不影响存档 */ }
   return saved;
