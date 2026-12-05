@@ -18,6 +18,23 @@
  * }
  */
 const path = require('node:path');
+
+/**
+ * 长聊模式判定：对方明确想多聊，或最近连着发了好几条。
+ * 命中后放宽字数上限与气泡数（默认 300 字 / 4 条），但仍然是聊天语气。
+ */
+const LONG_CHAT_RE = /(陪我聊|陪我说话|聊会儿|聊一会|多聊|长聊|别走|继续说|接着聊|我们聊聊|跟我聊聊|想聊聊|说说话)/;
+function detectLongChat(config, text, history, nowMs = Date.now()) {
+  const lc = (config && config.chat && config.chat.longChat) || {};
+  if (lc.enabled === false) return false;
+  if (lc.explicitTrigger !== false && LONG_CHAT_RE.test(String(text || ''))) return true;
+  const minutes = Math.max(1, Number(lc.minutes) || 10);
+  const need = Math.max(1, Number(lc.minUserMsgs) || 3);
+  const since = Number(nowMs) - minutes * 60000;
+  const rows = Array.isArray(history) ? history : [];
+  const count = rows.filter((m) => m && m.role === 'user' && Number(m.ts || 0) >= since).length;
+  return count >= need;
+}
 const persona = require('../persona');
 const life = require('../services/life');
 const features = require('../infra/features');
@@ -998,6 +1015,8 @@ class Bot {
     const historyForTurns = (currentSeq && history.length && history[history.length - 1].seq === currentSeq)
       ? history.slice(0, -1)
       : history;
+    const longChat = detectLongChat(this.config, clean.text, historyForTurns, nowMs);
+    if (longChat) this.logger?.info('[长聊] 本轮回 2~3 句：' + String(clean.text || '').slice(0, 20));
     const groupParticipants = isGroup
       ? [...new Set(history.filter((m) => m.role === 'user' && m.name).map((m) => String(m.name)))].slice(-16)
       : [];
@@ -1099,7 +1118,7 @@ class Bot {
     }
     const promptParts = persona.buildPromptParts({
       config: this.config,
-      msg: { ...msg, lifeState: Boolean(lifeBlock), senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, linkText, discussion, groupStyleText, fight, fightDirty, fightOnMaster, voiceRequested, replyToName: msg.replyToName, ts: nowMs },
+      msg: { ...msg, lifeState: Boolean(lifeBlock), longChat, senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, linkText, discussion, groupStyleText, fight, fightDirty, fightOnMaster, voiceRequested, replyToName: msg.replyToName, ts: nowMs },
       profile,
       // 记忆不再进 system：人物卡/事件/摘要统一放最后一条 user 消息（mem.block）
       notes: [],
@@ -1114,6 +1133,9 @@ class Bot {
     const system = promptParts.system;
     // 桥接状态接在本轮状态最后一行；旧行为路径（tail 为空）也照样带上
     let moodHint = '';
+    if (longChat) {
+      moodHint = '（对方想多聊：回 2~3 句、40 字以上，接住对方的话并追问一个细节，别一句结束；不要写小作文。）';
+    }
     if (lifeBlock.includes('卡在')) {
       moodHint = '（这周剧正卡着：对方问起就说一句卡在哪、有点烦，语气真实，但别丧，也别主动汇报。）';
     }
@@ -1213,7 +1235,7 @@ class Bot {
       if (first) {
         const combo = this.rng() < 0.6 ? persona.clapbackPick(['反问', '爹味'], this.rng) : '';
         const text = combo && combo !== first ? first + '，' + combo : first;
-        return { action: 'reply', key, msg, atMe, canned: text, reason: 'clapback', system, tail, turns, turnState, budget: promptBudget };
+        return { action: 'reply', key, msg, atMe, canned: text, reason: 'clapback', system, tail, turns, longChat, turnState, budget: promptBudget };
       }
     }
 
@@ -1225,9 +1247,9 @@ class Bot {
         notes,
         rng: this.rng,
       });
-      return { action: 'reply', key, msg, atMe, system, tail, turns, mock: true, text, reason: triggerResult.reason, turnState, budget: promptBudget };
+      return { action: 'reply', key, msg, atMe, system, tail, turns, longChat, mock: true, text, reason: triggerResult.reason, turnState, budget: promptBudget };
     }
-    return { action: 'reply', key, msg, atMe, system, tail, turns, mock: false, reason: triggerResult.reason, turnState, budget: promptBudget };
+    return { action: 'reply', key, msg, atMe, system, tail, turns, longChat, mock: false, reason: triggerResult.reason, turnState, budget: promptBudget };
   }
 
   computeTrigger(args) {
@@ -1803,7 +1825,7 @@ class Bot {
     return this.rng() < chance;
   }
 
-  finalize(decision, text, { error = false } = {}) {
+  finalize(decision, text, { error = false, longChat = false } = {}) {
     text = String(text == null ? '' : text).trim();
     // 表情包标记 [[sticker:分类]]：发哪一类由模型决定。标记必须从正文里剥干净，
     // 没闭合的半截也要清掉，绝不能漏给用户看到（也不能因此吞掉正文）。
@@ -1938,10 +1960,11 @@ class Bot {
     // 字数上限只作为提示词约束（写在「本轮状态」里）；不在这里硬截断，
     // 因为截断会把语气/收尾切坏，而且设置页的本意是「让她说话短一点」，不是「切到 N 字」。
     const isGroup = msg.chatType === 'group';
-    const maxChars = msg.discussion
-      ? Math.min(Number(this.config.chat.discussionMaxChars) || LIMITS.maxOutputDiscussion, LIMITS.maxOutputDiscussion)
-      : Math.min(Number(isGroup ? this.config.chat.groupMaxChars : this.config.chat.privateMaxChars)
-        || LIMITS.maxOutputNormal, LIMITS.maxOutputNormal);
+    const maxChars = persona.maxCharsFor(this.config, {
+      chatType: isGroup ? 'group' : 'private',
+      discussion: Boolean(msg.discussion),
+      longChat,
+    });
     // 写库失败照常返回 bubbles：话已经生成了，不能因为落库失败把回复丢了
     try {
       this.store.appendMessage(decision.key, {
@@ -1976,7 +1999,10 @@ class Bot {
     }
     // 命令路径以前在这里直接 return [text]，刚剥出来的 foundEmoji（🫧 这种）直接丢了（M28）
     if (decision.action === 'command') return foundEmoji ? [text, foundEmoji] : [text];
-    const maxBubbles = Math.max(1, Number(this.config.chat.maxBubbles) || 2);
+    const lc = this.config.chat.longChat || {};
+    const maxBubbles = longChat
+      ? Math.max(1, Number(lc.maxBubbles) || 4)
+      : Math.max(1, Number(this.config.chat.maxBubbles) || 2);
     let bubbles;
     if (decision.action === 'reply') {
       // 按逗号/句号拆成几条短消息，每条不带标点
@@ -2180,7 +2206,20 @@ class Bot {
     }
     text = String(text == null ? '' : text).trim();
     this.recordUsage(decision, this.usageSince(usageMark));
-    const bubbles = this.finalize(decision, text);
+    const longChat = Boolean(decision.longChat);
+    // 长聊时如果模型还是只回一句，再要一次（只重试一次，失败就用原文）
+    if (longChat && String(text || '').length < 40) {
+      try {
+        const more = await this.llm.complete({
+          system: decision.system,
+          turns: decision.turns,
+          signal,
+          webSearch: false,
+        });
+        if (more && String(more).length > String(text).length) text = more;
+      } catch { /* 重试失败用原文 */ }
+    }
+    const bubbles = this.finalize(decision, text, { longChat });
     if (!bubbles.length) return { action: 'ignore', reason: 'empty_reply' };
     // 群里骂人时要真 @ 到对方：优先用靶子，其次看正文开头有没有 @名字
     const finalText = decision.finalText || text;
@@ -2335,4 +2374,4 @@ class Bot {
   }
 }
 
-module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError };
+module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError, detectLongChat };

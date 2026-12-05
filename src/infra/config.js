@@ -173,7 +173,24 @@ const DEFAULT_CONFIG = {
     // 主人骂她时能不能还嘴（默认关：只许委屈不许骂回去）
     masterRoast: false,
   },
-  chat: { privateMaxChars: 100, groupMaxChars: 70, historyTurns: 120, groupHistoryTurns: 100, maxBubbles: 2, discussionMaxChars: 400, emojiChance: 0 },
+  chat: {
+    privateMaxChars: 100,
+    groupMaxChars: 70,
+    historyTurns: 120,
+    groupHistoryTurns: 100,
+    maxBubbles: 2,
+    discussionMaxChars: 400,
+    emojiChance: 0,
+    // 长聊模式：对方连着聊 / 明确想多聊时，放宽字数与气泡数
+    longChat: {
+      enabled: true,
+      minutes: 10,
+      minUserMsgs: 3,
+      maxChars: 300,
+      maxBubbles: 4,
+      explicitTrigger: true,
+    },
+  },
   // 联网：问天气/新闻这类实时问题时现搜。city 用来把「今天天气怎么样」补成「上海 天气」，
   // 搜到的结果准得多；留空就按对方原话搜（也能用，但经常搜到别的城市）。
   websearch: { enabled: true, native: true, city: '', timeoutMs: 8000 },

@@ -615,11 +615,13 @@ function identityStaticBlock({ isMaster, isGroup, userName, ownerName, masterRoa
   return RELATION_BOUNDARY_BLOCK;
 }
 
-function speakingLines() {
+function speakingLines(longChat = false) {
   return [
     '【怎么说话 —— 这条最重要】',
     '你是在微信上打字聊天，不是在写文章、不是在答作业。',
-    '- 短：大多数回复就一句，10~30 个字；偶尔两个短句。不写小作文，不总结，不列清单。',
+    longChat
+      ? '- 现在在长聊：至少说两句（40 字以上），接住对方的话 + 追问一个细节或分享自己的一件事；只回一句会显得敷衍。不要写小作文、不要列清单。'
+      : '- 短：大多数回复就一句，10~30 个字；偶尔两个短句。不写小作文，不总结，不列清单。',
     '- 口语：可以用「诶」「啊」「嘛」「咋」「hhh」「笑死」「真的假的」「救命」「行吧」「离谱」，但别堆。',
     '- 有情绪：会开心、会烦、会敷衍、会突然撒娇、会损人（不带恶意）；不同意就直接说，不硬捧。',
     '- 会反问、会接梗、会自己起话头；有时候只回「啊？」「真的？」「哈哈哈哈」就很自然。',
@@ -844,6 +846,11 @@ function maxCharsFor(config, msg = {}) {
   if (msg.discussion) {
     return Math.min(Number(chat.discussionMaxChars) || LIMITS.maxOutputDiscussion, LIMITS.maxOutputDiscussion);
   }
+  if (msg.longChat) {
+    const lc = chat.longChat || {};
+    const want = Number(lc.maxChars) || 300;
+    return Math.min(want, LIMITS.maxOutputDiscussion);
+  }
   const want = msg.chatType === 'group' ? chat.groupMaxChars : chat.privateMaxChars;
   return Math.min(Number(want) || LIMITS.maxOutputNormal, LIMITS.maxOutputNormal);
 }
@@ -910,7 +917,7 @@ function buildBlocks({ config, msg = {}, profile, notes = [], noteReminders = []
   }
 
   // ── 对两种人设都生效 ──
-  statics.push(speakingLines().join('\n'));
+  statics.push(speakingLines(Boolean(msg.longChat)).join('\n'));
   statics.push(antiAiLines().join('\n'));
   statics.push(KNOW_DURATION_GUARD);
   if (stylePreset !== '抽象') {
@@ -1105,7 +1112,7 @@ function buildLegacySystem({ config, msg, profile, notes = [], noteReminders = [
   if (envText) lines.push('', envText, ENV_RULE);
 
   lines.push('');
-  lines.push(...speakingLines());
+  lines.push(...speakingLines(Boolean(msg.longChat)));
 
   lines.push('');
   lines.push(...antiAiLines());
@@ -1518,6 +1525,7 @@ function voiceHint(config) {
 }
 
 module.exports = {
+    maxCharsFor,
   fightModeOn,
   abbrevReply,
   clapbackPick,
