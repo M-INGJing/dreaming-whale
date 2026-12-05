@@ -79,6 +79,16 @@ function readLines(file) {
   }
 }
 
+function writeText(file, text) {
+  try {
+    ensureDir(file);
+    fs.writeFileSync(file, String(text), 'utf8');
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 function appendLine(file, line, maxLines = 0) {
   try {
     ensureDir(file);
@@ -421,6 +431,36 @@ function eventsToday(config, now = new Date()) {
 }
 
 /**
+ * 月底收尾：把当月发布数据 + 当月日程摘要汇总成一份月度归档。
+ * 只在每月最后一天 close 时生成。
+ */
+function maybeMonthlySummary(config, day) {
+  try {
+    const d = new Date(`${day.date}T12:00:00`);
+    const end = new Date(d.getFullYear(), d.getMonth() + 1, 0);
+    if (d.getDate() !== end.getDate()) return '';
+    const month = day.date.slice(0, 7);
+    const lines = readLines(path.join(dirOf(config), `${month}.md`));
+    let eps = [];
+    try {
+      eps = require('./story').listEpisodes(config).filter((e) => String(e.publishedAt || '').startsWith(month));
+    } catch { eps = []; }
+    const out = [`# ${month} 月度归档`, '', `共记录 ${lines.length} 天。`];
+    if (eps.length) {
+      out.push('', '本月发布：');
+      for (const e of eps) {
+        out.push(`- 第${e.no}集《${String(e.title || '').replace(/^第\d+集·?/, '')}》：${e.views} 播放 / ${e.likes || 0} 赞${e.retro ? '｜' + e.retro : ''}`);
+      }
+    }
+    out.push('', '最近几天：', ...lines.slice(-7).map((x) => '- ' + x.replace(/^- /, '')));
+    writeText(path.join(dirOf(config), `${month}-summary.md`), out.join('\n') + '\n');
+    return month;
+  } catch {
+    return '';
+  }
+}
+
+/**
  * 当天收尾：写摘要、把创作/生活事件写进 self-card。
  * 幂等：同一天重复调用只更新摘要与事件，不重复追加。
  */
@@ -453,10 +493,12 @@ function closeDay(config, date = new Date(), opts = {}) {
   } catch { /* self-card 不可用就跳过 */ }
   day.status = 'closed';
   saveDay(config, day);
-  return { ok: true, summary };
+  const monthSummary = maybeMonthlySummary(config, day);
+  return { ok: true, summary, monthSummary };
 }
 
 module.exports = {
+  maybeMonthlySummary,
   TRAVEL_TEMPLATES,
   WEEKDAYS,
   dayKey,

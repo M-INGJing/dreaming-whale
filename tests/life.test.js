@@ -108,3 +108,17 @@ test('旅行模板有多种（小镇/海边/山里/看展）', () => {
   assert.equal(new Set(themes).size, themes.length, '模板主题不要重复');
   for (const t of life.TRAVEL_TEMPLATES) assert.ok(t.blocks.length >= 5);
 });
+
+test('月底 close 生成月度归档小结', () => {
+  const config = tmpConfig();
+  const day = new Date(2026, 11, 31, 22, 0, 0); // 12-31
+  life.ensureDay(config, day);
+  life.recordEvent(config, '跨年前把第1集发了', day, 'life');
+  const out = life.closeDay(config, day);
+  assert.equal(out.monthSummary, '2026-12');
+  const file = path.join(config.paths.dataDir, 'life', '2026-12-summary.md');
+  assert.ok(fs.existsSync(file));
+  const text = fs.readFileSync(file, 'utf8');
+  assert.match(text, /2026-12 月度归档/);
+  assert.match(text, /跨年前把第1集发了/);
+});

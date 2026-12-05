@@ -178,3 +178,19 @@ test('卡点会记情绪并写进生活事件', () => {
   const life = require('../src/services/life');
   assert.ok(life.eventsToday(config).some((e) => e.includes('第5集卡住了')));
 });
+
+test('发布日三段情绪：紧张→空落落→看数据', () => {
+  const config = tmpConfig();
+  story.advance(config, 1, 'outline', { title: '第1集·便利店' });
+  let ep = story.advance(config, 1, 'edit');
+  assert.equal(ep.mood, '又紧张又期待');
+  ep = story.advance(config, 1, 'publish');
+  assert.match(ep.mood, /发布完/);
+  ep = story.advance(config, 1, 'review');
+  assert.match(ep.mood, /(开心|失望|松了口气)/);
+  const life = require('../src/services/life');
+  const events = life.eventsToday(config).join('\n');
+  assert.match(events, /精剪对字幕/);
+  assert.match(events, /发布了第1集/);
+  assert.match(events, /复盘/);
+});

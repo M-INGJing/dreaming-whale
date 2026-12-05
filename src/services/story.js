@@ -347,6 +347,8 @@ function inputsText(inputs) {
     lines.push(`上一集：第${inputs.last.no}集 ${inputs.last.title || ''}｜${inputs.last.theme || ''}`);
     if (inputs.last.blocked) lines.push('上集卡点：' + inputs.last.blocked + '（这集选题要避开同类难点，或干脆把它写成剧情梗）');
     if (inputs.last.mood) lines.push('上集她的情绪：' + inputs.last.mood + '（这集可以安排轻一点的活）');
+    if (inputs.last.blocked) lines.push('情绪弧建议：上集卡过，这集写「烦→顺」的爽感；');
+    else if (inputs.last) lines.push('情绪弧建议：这集可以写「期待→满足」的稳感。');
     if (inputs.last.retro) lines.push('上集复盘：' + inputs.last.retro);
   }
   if ((inputs.bilibili || []).length) lines.push('\n【最近看的 B 站】\n' + inputs.bilibili.join('\n'));
@@ -450,6 +452,7 @@ function advance(config, no, step, opts = {}) {
     if (!ep.blocked) ep.mood = opts.mood || ep.mood;
   }
   if (opts.mood) ep.mood = String(opts.mood);
+  if (stage === 'edit' && !opts.mood && !ep.blocked) ep.mood = '又紧张又期待';
   if (stage === 'publish') {
     const prev = listEpisodes(config).filter((x) => Number(x.no) !== Number(ep.no));
     const base = prev.length && prev[prev.length - 1].views ? Number(prev[prev.length - 1].views) : 2500;
@@ -458,6 +461,7 @@ function advance(config, no, step, opts = {}) {
     ep.views = Number(opts.views) > 0 ? Number(opts.views) : Math.max(300, Math.round(base * factor));
     ep.likes = Math.max(0, Math.round(ep.views * (0.035 + Math.random() * 0.05)));
     ep.comments = Math.max(0, Math.round(ep.views * (0.004 + Math.random() * 0.006)));
+    ep.mood = opts.mood || '发布完有点空落落，又有点爽';
     appendContinuity(config, `第${ep.no}集·${String(ep.title || '').replace(/^第\d+集·/, '')}：${ep.logline || ep.theme || ''}`);
   }
   if (stage === 'review') {
@@ -468,6 +472,11 @@ function advance(config, no, step, opts = {}) {
       : (ep.views > 4000 ? '数据比预期好' : '数据一般');
     ep.retro = String(opts.retro || ep.retro || '') ||
       `这集${trend}（${ep.views} 播放 / ${ep.likes || 0} 赞），${ep.blocked ? '卡壳的地方最后还是硬啃下来了' : '流程比上集顺'}。`;
+    if (!opts.mood) {
+      ep.mood = (prevViews && ep.views >= prevViews * 1.1)
+        ? '挺开心，也有点想再来一集'
+        : (prevViews && ep.views <= prevViews * 0.9 ? '有点失望，但想再改改' : '松了口气，还行');
+    }
     ep.status = 'done';
   }
   ep.progress = Math.max(0, Math.min(1, (idx + 1) / STAGES.length));
@@ -483,6 +492,8 @@ function advance(config, no, step, opts = {}) {
       life.recordEvent(config, `第${ep.no}集复盘：${String(ep.retro || '').slice(0, 60)}`, new Date(), 'story');
     } else if (ep.blocked) {
       life.recordEvent(config, `第${ep.no}集卡住了：${ep.blocked}`, new Date(), 'story');
+    } else if (stage === 'edit') {
+      life.recordEvent(config, `第${ep.no}集在精剪对字幕，有点紧张`, new Date(), 'story');
     }
   } catch { /* 生活模块不可用不影响存档 */ }
   return saved;
