@@ -345,7 +345,8 @@ function inputsText(inputs) {
   if ((inputs.continuity || []).length) lines.push('最近前情：\n' + inputs.continuity.join('\n'));
   if (inputs.last) {
     lines.push(`上一集：第${inputs.last.no}集 ${inputs.last.title || ''}｜${inputs.last.theme || ''}`);
-    if (inputs.last.blocked) lines.push('上集卡点：' + inputs.last.blocked);
+    if (inputs.last.blocked) lines.push('上集卡点：' + inputs.last.blocked + '（这集选题要避开同类难点，或干脆把它写成剧情梗）');
+    if (inputs.last.mood) lines.push('上集她的情绪：' + inputs.last.mood + '（这集可以安排轻一点的活）');
     if (inputs.last.retro) lines.push('上集复盘：' + inputs.last.retro);
   }
   if ((inputs.bilibili || []).length) lines.push('\n【最近看的 B 站】\n' + inputs.bilibili.join('\n'));
@@ -373,6 +374,7 @@ async function idea(runtime, inputs) {
     '要求：',
     toneText(),
     '- 从素材里挑一个这周最好写、最好笑、又不丧的角度；题材不要和最近 3 集撞型。',
+    '- 如果上集有卡点，这集必须避开同类难点，或者把它变成一个剧情梗。',
     '- 输出 JSON：{"title":"第N集·具体岗位","logline":"一句话","theme":"一句话主题","tone":"轻喜剧"}',
   ].join('\n');
   const user = `本周要写第 ${nextEpisodeNo(runtime.config)} 集。\n\n` + inputsText(inputs);
@@ -445,13 +447,23 @@ function advance(config, no, step, opts = {}) {
   if (opts.blocked !== undefined) ep.blocked = String(opts.blocked || '');
   if (opts.mood) ep.mood = String(opts.mood);
   if (stage === 'publish') {
+    const prev = listEpisodes(config).filter((x) => Number(x.no) !== Number(ep.no));
+    const base = prev.length && prev[prev.length - 1].views ? Number(prev[prev.length - 1].views) : 2500;
+    const factor = 0.75 + Math.random() * 0.8 + (ep.blocked ? -0.08 : 0.05);
     ep.publishedAt = new Date().toISOString();
-    ep.views = Number(opts.views) > 0 ? Number(opts.views) : 800 + Math.floor(Math.random() * 12000);
+    ep.views = Number(opts.views) > 0 ? Number(opts.views) : Math.max(300, Math.round(base * factor));
+    ep.likes = Math.max(0, Math.round(ep.views * (0.035 + Math.random() * 0.05)));
+    ep.comments = Math.max(0, Math.round(ep.views * (0.004 + Math.random() * 0.006)));
     appendContinuity(config, `第${ep.no}集·${String(ep.title || '').replace(/^第\d+集·/, '')}：${ep.logline || ep.theme || ''}`);
   }
   if (stage === 'review') {
+    const prev = listEpisodes(config).filter((x) => Number(x.no) !== Number(ep.no));
+    const prevViews = prev.length && prev[prev.length - 1].views ? Number(prev[prev.length - 1].views) : 0;
+    const trend = prevViews
+      ? (ep.views >= prevViews * 1.1 ? '比上集好' : ep.views <= prevViews * 0.9 ? '比上集差一点' : '和上集差不多')
+      : (ep.views > 4000 ? '数据比预期好' : '数据一般');
     ep.retro = String(opts.retro || ep.retro || '') ||
-      `这集${ep.views > 5000 ? '数据比预期好' : '数据一般'}，${ep.blocked ? '卡壳的地方最后还是硬啃下来了' : '流程比上集顺'}。`;
+      `这集${trend}（${ep.views} 播放 / ${ep.likes || 0} 赞），${ep.blocked ? '卡壳的地方最后还是硬啃下来了' : '流程比上集顺'}。`;
     ep.status = 'done';
   }
   ep.progress = Math.max(0, Math.min(1, (idx + 1) / STAGES.length));
@@ -462,7 +474,7 @@ function advance(config, no, step, opts = {}) {
     if (stage === 'outline') {
       life.recordEvent(config, `第${ep.no}集大纲定了：${ep.title}`, new Date(), 'story');
     } else if (stage === 'publish') {
-      life.recordEvent(config, `发布了第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》`, new Date(), 'story');
+      life.recordEvent(config, `发布了第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》，播放 ${ep.views}`, new Date(), 'story');
     } else if (stage === 'review') {
       life.recordEvent(config, `第${ep.no}集复盘：${String(ep.retro || '').slice(0, 60)}`, new Date(), 'story');
     }

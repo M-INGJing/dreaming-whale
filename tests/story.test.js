@@ -143,3 +143,27 @@ test('tick：周一到周五把一集从大纲推到复盘', async () => {
   assert.equal(ep.status, 'done');
   assert.match(story.readContinuity(config, 3).join('\n'), /第1集/);
 });
+
+test('发布数据有趋势：点赞/评论低于播放，复盘带上播放量', () => {
+  const config = tmpConfig();
+  story.advance(config, 1, 'outline', { title: '第1集·便利店' });
+  let ep = story.advance(config, 1, 'publish');
+  assert.ok(ep.views >= 300);
+  assert.ok(ep.likes >= 0 && ep.likes < ep.views);
+  assert.ok(ep.comments <= ep.likes);
+  ep = story.advance(config, 1, 'review');
+  assert.match(ep.retro, /播放/);
+});
+
+test('上集卡点会进入这集的创作输入', () => {
+  const config = tmpConfig();
+  const text = story.inputsText({
+    bible: story.ensureBible(config),
+    continuity: [],
+    last: { no: 6, title: '第6集·送外卖', theme: '迷路', blocked: '配音台词没想好', mood: '有点烦', retro: '数据一般' },
+    bilibili: [], chat: [], news: [], self: {},
+  });
+  assert.match(text, /配音台词没想好/);
+  assert.match(text, /剧情梗/);
+  assert.match(text, /有点烦/);
+});

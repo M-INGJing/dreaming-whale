@@ -101,3 +101,10 @@ test('closeDay 同时写月度归档', () => {
   assert.ok(fs.existsSync(monthFile));
   assert.match(fs.readFileSync(monthFile, 'utf8'), /第7集分镜画完了/);
 });
+
+test('旅行模板有多种（小镇/海边/山里/看展）', () => {
+  const themes = life.TRAVEL_TEMPLATES.map((t) => t.theme);
+  assert.ok(life.TRAVEL_TEMPLATES.length >= 3);
+  assert.equal(new Set(themes).size, themes.length, '模板主题不要重复');
+  for (const t of life.TRAVEL_TEMPLATES) assert.ok(t.blocks.length >= 5);
+});

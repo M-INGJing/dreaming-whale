@@ -200,20 +200,60 @@ function fridayTemplate(ep) {
   };
 }
 
-function saturdayTemplate(ep, travel) {
+const TRAVEL_TEMPLATES = [
+  {
+    theme: '旅行日·小镇',
+    blocks: [
+      block('08:30', '09:30', '起床、收拾小包', '家', '兴奋'),
+      block('10:00', '12:00', '坐车去周边小镇，路上听歌', '路上', '期待'),
+      block('12:30', '14:00', '在小镇吃午饭，逛老街', '镇上', '开心'),
+      block('14:30', '17:30', '拍照、买点小东西，给小蓝鲸带了纪念品', '镇上', '开心'),
+      block('18:00', '19:30', '找家小店吃晚饭', '镇上', '满足'),
+      block('20:30', '22:00', '回住处，累但开心', '家', '困'),
+      block('23:00', '00:30', '洗澡、整理照片', '家', '困'),
+    ],
+  },
+  {
+    theme: '旅行日·海边',
+    blocks: [
+      block('08:00', '09:00', '早起赶车，买了两个包子', '路上', '困'),
+      block('10:30', '12:30', '到海边，风大得头发乱飞', '海边', '开心'),
+      block('12:30', '14:00', '在渔村吃面，老板多送了一碟小菜', '渔村', '满足'),
+      block('14:30', '17:00', '沿着海边走，捡了几块圆石头', '海边', '放松'),
+      block('17:30', '19:00', '看日落，给小蓝鲸拍了张照', '海边', '温柔'),
+      block('20:30', '22:00', '坐车回来，车上睡着了', '路上', '困'),
+      block('23:00', '00:30', '洗澡，把石头摆到窗台上', '家', '困'),
+    ],
+  },
+  {
+    theme: '旅行日·山里',
+    blocks: [
+      block('07:40', '08:30', '起床，装好水和面包', '家', '兴奋'),
+      block('09:00', '11:00', '坐车进山，路上雾很大', '路上', '期待'),
+      block('11:30', '13:00', '在半山腰吃自带午饭，遇到一只橘猫', '山里', '开心'),
+      block('13:30', '16:30', '慢慢往上走，拍了很多树的照片', '山里', '专注'),
+      block('17:00', '18:30', '下山，腿有点抖', '山里', '累'),
+      block('19:00', '20:30', '在山脚吃热汤面', '山脚', '满足'),
+      block('22:30', '00:00', '回家洗澡，倒头就睡', '家', '困'),
+    ],
+  },
+  {
+    theme: '看展日',
+    blocks: [
+      block('09:10', '09:50', '起床、煮咖啡，挑了件好穿的外套', '家', '期待'),
+      block('10:30', '12:30', '坐地铁去看展，排队的人不少', '美术馆', '专注'),
+      block('12:30', '13:30', '在展馆附近吃简餐', '外面', '放松'),
+      block('14:00', '16:30', '二刷喜欢的几个展厅，记了一堆笔记', '美术馆', '开心'),
+      block('17:00', '18:30', '在纪念品店给小蓝鲸买了个小徽章', '美术馆', '满足'),
+      block('20:00', '21:30', '回家路上买了杯热的，慢慢走', '路上', '温柔'),
+      block('23:00', '00:30', '整理笔记和照片', '家', '困'),
+    ],
+  },
+];
+
+function saturdayTemplate(ep, travel, idx = 0) {
   if (travel) {
-    return {
-      theme: '旅行日',
-      blocks: [
-        block('08:30', '09:30', '起床、收拾小包', '家', '兴奋'),
-        block('10:00', '12:00', '坐车去周边小镇，路上听歌', '路上', '期待'),
-        block('12:30', '14:00', '在小镇吃午饭，逛老街', '镇上', '开心'),
-        block('14:30', '17:30', '拍照、买点小东西，给小蓝鲸带了纪念品', '镇上', '开心'),
-        block('18:00', '19:30', '找家小店吃晚饭', '镇上', '满足'),
-        block('20:30', '22:00', '回住处，累但开心', '家', '困'),
-        block('23:00', '00:30', '洗澡、整理照片', '家', '困'),
-      ],
-    };
+    return TRAVEL_TEMPLATES[Math.abs(idx) % TRAVEL_TEMPLATES.length];
   }
   return {
     theme: '休息日',
@@ -260,7 +300,7 @@ function skeleton(config, date = new Date()) {
   else if (wd === 3) tpl = midweekTemplate(ep);
   else if (wd === 4) tpl = thursdayTemplate(ep);
   else if (wd === 5) tpl = fridayTemplate(ep);
-  else if (wd === 6) tpl = saturdayTemplate(ep, weekIndex(d) % every === 0);
+  else if (wd === 6) tpl = saturdayTemplate(ep, weekIndex(d) % every === 0, weekIndex(d));
   else tpl = sundayTemplate(ep);
   const blocks = tpl.blocks.slice();
   return {
@@ -417,6 +457,7 @@ function closeDay(config, date = new Date(), opts = {}) {
 }
 
 module.exports = {
+  TRAVEL_TEMPLATES,
   WEEKDAYS,
   dayKey,
   timeLabel,
