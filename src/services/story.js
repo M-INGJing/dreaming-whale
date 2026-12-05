@@ -202,7 +202,8 @@ function blockFor(config) {
   const stage = STAGE_NAMES[ep.stage] || ep.stage || '筹备';
   const title = ep.title || `第${ep.no}集`;
   const extra = ep.blocked ? `，卡在：${ep.blocked}` : '';
-  return `【这周剧】${title}（${stage}${extra}）`;
+  const what = ep.logline ? `｜${String(ep.logline).slice(0, 60)}` : '';
+  return `【这周剧】${title}（${stage}${extra}）${what}`;
 }
 
 function newEpisode(config, no) {
@@ -244,11 +245,17 @@ function parseModelJson(raw) {
 
 /** 热点新闻：hotlists 优先，不可用则用 search 能力直接搜。 */
 async function newsForStory(runtime) {
+  // hotlists 返回 { status, items }，不是数组；站点按可用性依次试
   try {
     const { hotlistResult } = require('../adapters/search/hotlists');
-    const items = await hotlistResult('toutiao', { limit: 10 });
-    if (Array.isArray(items) && items.length) {
-      return items.slice(0, 8).map((x) => ({ title: x.title, hot: x.hot || 0, source: 'hotlist' }));
+    for (const site of ['toutiao', 'bilibili', 'weibo']) {
+      try {
+        const r = await hotlistResult(site, { limit: 10 });
+        const items = Array.isArray(r) ? r : ((r && r.items) || []);
+        if (items.length) {
+          return items.slice(0, 8).map((x) => ({ title: x.title, hot: x.hot || 0, source: 'hotlist:' + site }));
+        }
+      } catch { /* 换下一个站点 */ }
     }
   } catch { /* 回退 search */ }
   try {
@@ -259,7 +266,12 @@ async function newsForStory(runtime) {
       config: runtime && runtime.config,
       now: new Date(),
     });
-    const raw = typeof text === 'string' ? text : (text && text.answer) || '';
+    // search 服务返回 { status, items:[{title,url}] }，兼容纯文本
+    if (text && Array.isArray(text.items) && text.items.length) {
+      return text.items.slice(0, 8).map((x) => ({ title: String(x.title || '').trim(), url: x.url || '', source: 'search' }))
+        .filter((x) => x.title);
+    }
+    const raw = typeof text === 'string' ? text : (text && (text.answer || text.text)) || '';
     if (raw) return [{ title: raw.slice(0, 500), source: 'search' }];
   } catch { /* 都没有就空 */ }
   return [];
