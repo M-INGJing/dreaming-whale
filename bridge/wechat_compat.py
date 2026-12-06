@@ -22,6 +22,7 @@
 from __future__ import annotations
 
 import sys
+import time
 
 _APPLIED = False
 _HANDLES = {}          # pid -> 预先打开的进程句柄（带 QUERY|VM_READ|VM_WRITE|VM_OPERATION）
@@ -291,6 +292,39 @@ def _gate_disabled_by_config():
         return False
 
 
+def _install_mmui_present_tolerance(AccessibilityGate):
+    """验证放宽：除了给指定 hwnd 找 mmui 子控件，也认桌面上独立的 mmui 顶层窗口。
+
+    现场（12-06 重登录后）：gate 字节写进去、桌面上确实出现了 mmui::MainWindow，
+    但 wechatauto 只查传入 hwnd 的子控件，判定失败 → 把字节回滚成 0，
+    于是桥接永远起不来。这里把「桌面已有 mmui 主窗」也算成功，避免误回滚。
+    """
+    raw = AccessibilityGate.__dict__.get('_mmui_present')
+    orig = getattr(raw, '__func__', raw)
+    if not callable(orig):
+        return
+
+    def present(hwnd, timeout=1.0):
+        try:
+            if orig(hwnd, timeout=timeout):
+                return True
+        except Exception:
+            pass
+        try:
+            import uiautomation as auto
+            for ch in auto.GetRootControl().GetChildren():
+                cls = ch.ClassName or ''
+                name = ch.Name or ''
+                if cls.startswith('mmui::') and (not name or '微信' in name or 'Weixin' in name):
+                    return True
+        except Exception:
+            pass
+        return False
+
+    AccessibilityGate._mmui_present = staticmethod(present)
+    _log("mmui 验证已放宽（桌面出现 mmui 顶层窗口也算物化）")
+
+
 def _install_gate_once_guard(AccessibilityGate):
     """树已经在就不写；不在才允许写，同一窗口最多连续失败 3 次。
 
@@ -318,7 +352,10 @@ def _install_gate_once_guard(AccessibilityGate):
         if _tree_present(hwnd):
             return True
         if state['fails'] >= 3:
-            return False
+            now = time.time()
+            if now - state.get('last_fail', 0) < 600:
+                return False
+            state['fails'] = 0  # 冷却 10 分钟后允许再试，避免重登录后永久放弃
         try:
             result = orig(cls, hwnd, verify=verify, max_candidates=max_candidates)
         except TypeError:
@@ -328,6 +365,7 @@ def _install_gate_once_guard(AccessibilityGate):
             _log("gate 已物化（hwnd=%s），不重复写内存" % key)
         else:
             state['fails'] += 1
+            state['last_fail'] = time.time()
             if state['fails'] >= 3:
                 _log("gate 连续 %d 次未物化（hwnd=%s），停止重试，避免触发风控"
                      % (state['fails'], key))
@@ -421,6 +459,7 @@ def apply():
         # 失败也不再无限重试。微信重启（pid 变化）后自动重新计数。
         try:
             _install_gate_once_guard(AccessibilityGate)
+            _install_mmui_present_tolerance(AccessibilityGate)
         except Exception as exc:
             _log("gate 一次性保护安装失败: %r" % (exc,))
 
