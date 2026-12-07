@@ -191,6 +191,15 @@ class StickerMixin:
                             latest_dir = latest_dir if G.os.path.isabs(latest_dir) else G.os.path.join(G.ROOT, latest_dir)
                             wanted_hwnd = int((latest.get('wechat') or {}).get('windowHwnd') or 0)
                             return G.os.path.normcase(G.os.path.abspath(latest_dir)) == G.os.path.normcase(G.os.path.abspath(directory)) and wanted_hwnd in (0, hwnd)
+                        # webp 会被微信当文件卡片发，先转 png/gif
+                        try:
+                            from sticker_transport import normalize_sticker_image
+                            _converted = normalize_sticker_image(path)
+                            if _converted != path:
+                                G.log('[sticker] webp 已转码再发：%s' % G.os.path.basename(_converted))
+                                path = _converted
+                        except Exception:
+                            pass
                         G.SEND_STATE['start'] = G.time.time()
                         try:
                             outcome = G.guarded_sticker_send(current_gui, uia, hwnd, aliases, path, directory, self.db, canonical, gate=transaction_gate, account_valid=pinned_account_valid, activity_allowed=lambda: self.sticker_activity_allowed(canonical), desktop=desktop)

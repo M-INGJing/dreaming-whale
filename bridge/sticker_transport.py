@@ -87,6 +87,42 @@ class StickerImageError(ValueError):
     """A file rejection safe to display without revealing its path."""
 
 
+def normalize_sticker_image(path):
+    """webp → png/gif 再发。
+
+    现场（2026-12-07）：表情包目录里混进了一张 .webp，粘贴附件后微信 4.2
+    把它当「文件」发成 webp 文件卡片，而不是表情/图片。转成 png（静态）
+    或 gif（动图）后再走原路径，就不会再出现文件卡片。
+    转换失败返回原路径，交给后面原有的校验报错。
+    """
+    import os
+    ext = os.path.splitext(str(path or ''))[1].lower()
+    if ext != '.webp':
+        return path
+    try:
+        from PIL import Image
+    except Exception:
+        return path
+    out = os.path.splitext(path)[0] + '.png'
+    try:
+        with Image.open(path) as im:
+            animated = bool(getattr(im, 'is_animated', False)) and int(getattr(im, 'n_frames', 1)) > 1
+            if animated:
+                out = os.path.splitext(path)[0] + '.gif'
+                frames = []
+                duration = int((im.info or {}).get('duration') or 100)
+                for i in range(int(im.n_frames)):
+                    im.seek(i)
+                    frames.append(im.convert('RGBA'))
+                frames[0].save(out, save_all=True, append_images=frames[1:],
+                                duration=duration, loop=0, disposal=2)
+            else:
+                im.convert('RGBA').save(out, 'PNG')
+        return out
+    except Exception:
+        return path
+
+
 def _verify_image(path, expected):
     from PIL import Image
     try:
