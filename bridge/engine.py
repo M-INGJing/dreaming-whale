@@ -89,6 +89,8 @@ CARE_ALLOW_GROUPS = False
 CARE_ONLY_MASTER = True
 CARE_ALLOW_OTHERS = False
 CARE_QUIET_MIN = 20.0
+UIA_SELFHEAL_MIN = 15.0
+UIA_SELFHEAL_COOLDOWN = 30.0
 STICKER_TEST_ON = False
 ACCOUNT_WANTED = ''
 REMINDER_RUNNER = None
@@ -165,6 +167,10 @@ try:
     CARE_ONLY_MASTER = _as_bool(_care.get('onlyMaster', True), True)
     CARE_ALLOW_OTHERS = _as_bool(_care.get('allowOthers', False), False)
     CARE_QUIET_MIN = _as_float(_care.get('quietAfterMinutes', 20) or 0, 20.0)
+    WECHAT_UIA_SELFHEAL_MIN = _as_float(_wechat.get('uiaSelfHealMinutes', 15) or 15, 15.0)
+    WECHAT_UIA_SELFHEAL_COOLDOWN = _as_float(_wechat.get('uiaSelfHealCooldownMinutes', 30) or 30, 30.0)
+    globals()['UIA_SELFHEAL_MIN'] = WECHAT_UIA_SELFHEAL_MIN
+    globals()['UIA_SELFHEAL_COOLDOWN'] = WECHAT_UIA_SELFHEAL_COOLDOWN
     STICKER_TEST_ON = _as_bool((_cfg.get('features') or {}).get('stickers', False), False)
     MASTER_WXID = (((_cfg.get('persona') or {}).get('master') or {}).get('wxids') or [''])[0]
 except Exception as _boot_cfg_err:

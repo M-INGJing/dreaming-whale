@@ -357,6 +357,7 @@ class LoopMixin:
         misses = 0
         gate_logged = False
         hb_misses = 0
+        self._uia_dead_since = None
         while True:
             try:
                 # 登录态看门狗：微信被风控强制重新登录时，主窗会缩成登录窗。
@@ -413,6 +414,33 @@ class LoopMixin:
                     except Exception:
                         uia_now = self.UIA_CACHE.get('u') is not None
                 payload = {'platform': 'wechat', 'uia': uia_now, 'rest': resting, 'listener': self.listener_alive(), 'ffmpeg': bool(_shutil.which('ffmpeg')), 'account': self.db.account, 'account_wxid': self.db.wxid, 'account_nick': self._self_nick, 'account_ok': bool(self.ACCOUNT.get('verified')), 'account_why': str(self.ACCOUNT.get('why') or ''), 'account_guard': bool(G.ACCOUNT_GUARD), 'window': self.wechat_window_state()}
+                # UIA 长时间不可用：进程内反复重建也拿不到（wechatauto 的 UIA 连接会僵死），
+                # 主动退出让启动器拉起新进程，通常一次就好。带冷却，避免反复重启。
+                if uia_now is False:
+                    if getattr(self, '_uia_dead_since', None) is None:
+                        self._uia_dead_since = G.time.time()
+                    else:
+                        dead_for = G.time.time() - self._uia_dead_since
+                        if dead_for >= G.UIA_SELFHEAL_MIN * 60 and not G.SEND_STATE.get('active'):
+                            try:
+                                import json as _json
+                                marker = G.os.path.join(G.ROOT, 'data', 'uia-selfheal.json')
+                                last = 0.0
+                                try:
+                                    last = float((_json.load(open(marker, encoding='utf-8')) or {}).get('ts') or 0)
+                                except Exception:
+                                    last = 0.0
+                                if G.time.time() - last > G.UIA_SELFHEAL_COOLDOWN * 60:
+                                    G.os.makedirs(G.os.path.dirname(marker), exist_ok=True)
+                                    with open(marker, 'w', encoding='utf-8') as f:
+                                        _json.dump({'ts': G.time.time(), 'reason': 'uia_dead'}, f)
+                                    G.log_warn('UIA 已不可用 %d 分钟，重启桥接以重建 UIA 连接'
+                                               % int(dead_for / 60))
+                                    G.os._exit(7)
+                            except Exception:
+                                pass
+                else:
+                    self._uia_dead_since = None
                 headers = {'x-whale-bridge': '1'}
                 if self.token:
                     headers['x-bot-token'] = self.token

@@ -380,6 +380,9 @@ const DEFAULT_CONFIG = {
   // 微信桥接：account = 固定用哪个微信号（微信双开时必填）。启动器「微信桥接」页点账号卡会直接写这里，
   // 一般不用手改；留空 = 按「最近活跃」自动选（双开时可能选到大号）。
   wechat: {
+    // UIA 长时间不可用时自动重启桥接（分钟 / 冷却分钟）
+    uiaSelfHealMinutes: 15,
+    uiaSelfHealCooldownMinutes: 30,
     dbDir: '',
     account: '',
     accountGuard: true,
