@@ -238,6 +238,23 @@ class SenderMixin:
             except Exception:
                 pass
         if fg() != hwnd:
+            # 后台进程直接 SetForegroundWindow 常被系统拒绝；挂到前台线程再抢
+            try:
+                import win32api as _wa
+                fg_hwnd = fg()
+                tid_fg = user32.GetWindowThreadProcessId(fg_hwnd, None) if fg_hwnd else 0
+                tid_me = _wa.GetCurrentThreadId()
+                attached = bool(tid_fg) and bool(user32.AttachThreadInput(tid_me, tid_fg, True))
+                try:
+                    user32.BringWindowToTop(hwnd)
+                    user32.SetForegroundWindow(hwnd)
+                    G.time.sleep(0.3)
+                finally:
+                    if attached:
+                        user32.AttachThreadInput(tid_me, tid_fg, False)
+            except Exception:
+                pass
+        if fg() != hwnd:
             G.log('键盘通道：抢不到前台，放弃这次（UIA 也不可用时这条就发不出去了）')
             return False
 
@@ -333,8 +350,18 @@ class SenderMixin:
             G.time.sleep(0.9)
             matched, cur = confirmed_target()
             if matched is None:
-                G.log('键盘通道：读不到当前会话名，为防发错人这次不发')
-                raise G.ChatIdentityError('键盘通道读不到当前会话名')
+                uia_missing = True
+                try:
+                    uia_missing = self.gui is None or self.gui._get_uia() is None
+                except Exception:
+                    uia_missing = True
+                if not uia_missing:
+                    G.log('键盘通道：读不到当前会话名，为防发错人这次不发')
+                    raise G.ChatIdentityError('键盘通道读不到当前会话名')
+                # UIA 树拿不到（gate 被微信重置）时没法核对会话名；
+                # 继续发送，用数据库回读确认是不是发到了目标会话。
+                G.log('键盘通道：UIA 不可用，跳过会话名核对；发送后用数据库确认')
+                matched = True
             if not matched:
                 G.log('键盘通道：打开的是「%s」而不是「%s」，为防发错人这次不发' % (cur or '', chat_display_name))
                 raise G.ChatIdentityError('键盘通道打开的是 %r 而不是 %r' % (cur, chat_display_name))
@@ -382,6 +409,20 @@ class SenderMixin:
                 return False
             t_start = G.time.time()
             allow_mark_dead = True
+            # UIA 树已经不可用时，先试键盘通道：否则每条消息都要在
+            # UIA/OCR 上各等 25 秒，等完 gate 字节又被微信重置了。
+            _uia_off = True
+            try:
+                _uia_off = self.gui is None or self.gui._get_uia() is None
+            except Exception:
+                _uia_off = True
+            if _uia_off and G.KEYBOARD_FALLBACK:
+                try:
+                    if self.keyboard_send(text, chat_display_name, chat_username):
+                        G.log('发送成功（键盘通道，UIA 离线）→ %s' % chat_display_name)
+                        return True
+                except Exception as _e:
+                    G.log('键盘通道失败（继续走原流程）：', repr(_e))
             # UIA 被禁用（例如微信风控后 uiaGate=false）时，前台通道会在 ensure_window
             # 上反复等 20+ 秒，消息看起来像卡住。先把零焦点后台通道试一次：
             # 它用窗口消息打字 + 点发送，不依赖 UIA 树，失败再走前台。
