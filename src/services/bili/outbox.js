@@ -161,10 +161,17 @@ function enqueue(config, job) {
   return { ok: true, item };
 }
 
-function nextPending(config) {
+function nextPending(config, nowMs = Date.now()) {
   const items = readOutbox(config);
-  const item = items.find((row) => row && row.status === 'pending');
+  const item = items.find((row) => row && row.status === 'pending'
+    && (!row.nextAt || Number(row.nextAt) <= nowMs));
   return item ? { ...item } : null;
+}
+
+/** 发送失败后是否值得重试：只有传输类错误重试，任务本身有问题（bad_job）不重试。 */
+function _transientError(error) {
+  const text = String(error || '').trim();
+  return !text || text === 'send_failed' || text === 'timeout';
 }
 
 /** pending → sending；重复领取返回 null（桥接据此放弃）。 */
@@ -184,9 +191,25 @@ function ack(config, id, status, error = '', now = new Date()) {
   const item = items.find((row) => row && row.id === id);
   if (!item) return { ok: false, reason: 'not_found' };
   if (item.status === 'sent' || item.status === 'failed') return { ok: true, duplicate: true, item: { ...item } };
-  item.status = status === 'sent' ? 'sent' : 'failed';
   item.error = String(error || '').slice(0, 200);
   item.ackedAt = now.getTime();
+  if (status === 'sent') {
+    item.status = 'sent';
+  } else {
+    // 发送失败：传输类错误给一次重试机会（10 分钟后），避免一次 UIA 抖动断一天。
+    const share = shareConfig(config) || {};
+    const maxAttempts = Math.max(1, Number(share.maxAttempts) || 2);
+    const delayMs = Math.max(1, Number(share.retryDelayMinutes) || 10) * 60000;
+    const attempts = Number(item.attempts || 0) + 1;
+    item.attempts = attempts;
+    if (_transientError(error) && attempts < maxAttempts) {
+      item.status = 'pending';
+      item.nextAt = now.getTime() + delayMs;
+      item.lastError = item.error.slice(0, 80);
+    } else {
+      item.status = 'failed';
+    }
+  }
   writeOutbox(config, items);
   if (item.status === 'sent') {
     const today = dayKey(now);

@@ -104,6 +104,26 @@ test('配额：当天发满 daily 次后不再分享；失败不计入', () => {
   assert.equal(outbox.canShare(fresh, { score: 99, now }).ok, true, '失败不占额度');
 });
 
+test('发送失败会重试一次（传输类错误），bad_job 不重试', () => {
+  const { config } = makeConfig({ share: { maxAttempts: 2, retryDelayMinutes: 10 } });
+  outbox.enqueue(config, job(config));
+  const a = outbox.claim(config, outbox.nextPending(config).id);
+  outbox.ack(config, a.id, 'failed', 'send_failed', now);
+  assert.equal(outbox.nextPending(config, now.getTime() + 60000), null, '10 分钟内不重发');
+  const retry = outbox.nextPending(config, now.getTime() + 11 * 60000);
+  assert.ok(retry, '10 分钟后应重新排队');
+  assert.equal(retry.id, a.id);
+  outbox.claim(config, retry.id);
+  outbox.ack(config, retry.id, 'failed', 'send_failed', now);
+  assert.equal(outbox.nextPending(config, now.getTime() + 60 * 60000), null, '最多重试一次');
+
+  const other = makeConfig({ share: { maxAttempts: 2 } }).config;
+  outbox.enqueue(other, job(other));
+  const b = outbox.claim(other, outbox.nextPending(other).id);
+  outbox.ack(other, b.id, 'failed', 'bad_job', now);
+  assert.equal(outbox.nextPending(other, now.getTime() + 60 * 60000), null, 'bad_job 不重试');
+});
+
 test('间隔：两次分享至少 minGapMinutes 分钟', () => {
   const { config } = makeConfig();
   outbox.enqueue(config, job(config));

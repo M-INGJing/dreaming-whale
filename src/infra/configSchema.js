@@ -93,6 +93,8 @@ const FIELDS = {
   'bili.share.minGapMinutes': { type: 'int', min: 0, max: 1440 },
   'bili.share.silentAfterDays': { type: 'int', min: 0, max: 60 },
   'bili.share.card': { type: 'bool' },
+  'bili.share.maxAttempts': { type: 'int', min: 1, max: 5 },
+  'bili.share.retryDelayMinutes': { type: 'int', min: 1, max: 120 },
   'bili.frames.enabled': { type: 'bool' },
   'bili.frames.minScore': { type: 'int', min: 0, max: 100 },
   'bili.frames.grid': { type: 'string', maxLen: 8 },
