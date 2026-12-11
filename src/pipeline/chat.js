@@ -24,6 +24,21 @@ const path = require('node:path');
  * 命中后放宽字数上限与气泡数（默认 300 字 / 4 条），但仍然是聊天语气。
  */
 const LONG_CHAT_RE = /(陪我聊|陪我说话|聊会儿|聊一会|多聊|长聊|别走|继续说|接着聊|我们聊聊|跟我聊聊|想聊聊|说说话)/;
+/**
+ * 新闻/人事/政策的动态约束（放 tail，不进静态 system）：
+ * 12-07 她答「张国清兼市委书记 / 上海换人了」——把热点标题里的人名和职务拼在一起。
+ */
+function newsHintFor(msg) {
+  if (!msg) return '';
+  if (msg.webText) {
+    return '（新闻/人事/政策：人名、职务、地点必须和资料逐字对得上，资料里没同时出现的人名+职务绝对不许拼；转述热点时带上出处，拿不准就说「看到个标题」。）';
+  }
+  if (msg.webSearchStatus === 'empty' || msg.webSearchStatus === 'failed') {
+    return '（这次没搜到资料：不要报具体人名/职务/政策，也不要编热点。）';
+  }
+  return '';
+}
+
 function detectLongChat(config, text, history, nowMs = Date.now()) {
   const lc = (config && config.chat && config.chat.longChat) || {};
   if (lc.enabled === false) return false;
@@ -1160,6 +1175,7 @@ class Bot {
       capabilities.block(this.config),
       capabilities.commandAbilities(this.config),
       capabilities.recentBlock(this.config, now),
+      newsHintFor(msg),
       knownBlock,
       turnState.bridgeLine,
     ].filter(Boolean).join('\n');
@@ -2389,4 +2405,4 @@ class Bot {
   }
 }
 
-module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError, detectLongChat };
+module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError, detectLongChat, newsHintFor };

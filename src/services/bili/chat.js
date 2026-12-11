@@ -19,16 +19,34 @@ function shareLiveBlock(config, now = new Date()) {
   try {
     const items = outbox.readOutbox(config) || [];
     const cutoff = now.getTime() - 48 * 3600 * 1000;
-    const recent = items.filter((it) => it && Number(it.at || 0) >= cutoff).slice(-3).reverse();
+    const recent = items.filter((it) => it && Number(it.at || 0) >= cutoff).slice(-6).reverse();
     if (!recent.length) return '';
-    const lines = ['【B站分享实况】'];
+    // 同一个视频可能同时发给私聊和群：按 bvid 合并成一行，避免同一件事报两遍
+    const merged = new Map();
     for (const it of recent) {
-      const d = new Date(Number(it.at) || Date.now());
+      const key = String(it.bvid || it.title || it.id || '');
+      if (!key) continue;
+      const prev = merged.get(key);
+      const ts = Number(it.at) || 0;
+      if (!prev) {
+        merged.set(key, { bvid: key, title: it.title, ts, statuses: new Set([it.status]), targets: new Set([it.chatType]) });
+      } else {
+        prev.statuses.add(it.status);
+        prev.targets.add(it.chatType);
+        prev.ts = Math.max(prev.ts, ts);
+        if (!prev.title && it.title) prev.title = it.title;
+      }
+    }
+    const lines = ['【B站分享实况】'];
+    for (const it of [...merged.values()].slice(0, 3)) {
+      const d = new Date(it.ts || Date.now());
       const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
-      const status = it.status === 'sent' ? '已发出'
-        : it.status === 'failed' ? '发送失败'
-          : it.status === 'pending' ? '还没发出（排队/等重试）' : '正在发';
-      lines.push(`- ${hm} ${status}${it.title ? '：' + String(it.title).slice(0, 26) : ''}`);
+      const status = it.statuses.has('sent') ? '已发出'
+        : it.statuses.has('failed') ? '发送失败'
+          : it.statuses.has('pending') ? '还没发出（排队/等重试）' : '正在发';
+      const where = it.targets.has('group') && it.targets.has('private') ? '（私聊+群）'
+        : it.targets.has('group') ? '（群）' : '（私聊）';
+      lines.push(`- ${hm} ${status}${where}${it.title ? '：' + String(it.title).slice(0, 26) : ''}`);
     }
     lines.push('- 只有「已发出」才算发过；「发送失败」就坦白说没发出去，别对对方说「刚发了」。');
     return lines.join('\n');
