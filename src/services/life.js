@@ -382,8 +382,20 @@ function blockFor(config, now = new Date()) {
   const day = ensureDay(config, now);
   const lines = [];
   const cur = currentBlock(day, now);
+  // 如果今天已经发布，日程里的「精剪/磨字幕」不再成立，覆盖成看数据/复盘
+  let published = null;
+  try {
+    const ep = require('./story').latestEpisode(config);
+    if (ep && ep.publishedAt && String(ep.publishedAt).slice(0, 10) === day.date) published = ep;
+  } catch { published = null; }
   if (cur) {
-    lines.push(`【你现在】${timeLabel(now)}，${cur.activity}（${cur.place || '家'}，${cur.mood || ''}）`.replace('，，', '，'));
+    const activity = published ? `第${published.no}集已经发布，正在看数据/复盘` : cur.activity;
+    const place = published ? '家' : (cur.place || '家');
+    const mood = published ? (published.mood || '松口气') : (cur.mood || '');
+    lines.push(`【你现在】${timeLabel(now)}，${activity}（${place}，${mood}）`.replace('，，', '，'));
+  }
+  if (published) {
+    lines.push(`【今晚】第${published.no}集今天已经发布（${Number(published.views) || 0} 播放），别再提精剪/磨字幕；聊看数据、复盘或下一集。`);
   }
   const digest = todayDigest(day, now);
   if (digest.length) lines.push(`【今天】${digest.join('；')}`);

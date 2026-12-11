@@ -85,7 +85,7 @@ async function careForChat(runtime, chatId) {
 
   const generate = async (m) => {
     const { system, user } = care.buildCarePrompt({
-      persona: personaCfg, recent, name, hour, mode: m,
+      persona: personaCfg, recent, name, hour, now: new Date(), mode: m,
     });
     let material = user;
     if (m === 'share' && lifeEvents.length) {

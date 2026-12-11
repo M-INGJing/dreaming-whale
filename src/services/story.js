@@ -199,11 +199,18 @@ function blockFor(config) {
     const last = readContinuity(config, 1)[0];
     return last ? `【这周剧】还没开新集（上一集：${last}）` : '';
   }
-  const stage = STAGE_NAMES[ep.stage] || ep.stage || '筹备';
+  const published = Boolean(ep.publishedAt);
+  const stage = published && (ep.stage === 'publish' || ep.stage === 'review')
+    ? (ep.stage === 'review' ? '已发布·复盘' : '已发布·看数据')
+    : (STAGE_NAMES[ep.stage] || ep.stage || '筹备');
   const title = ep.title || `第${ep.no}集`;
   const extra = ep.blocked ? `，卡在：${ep.blocked}` : (ep.mood ? `，心情：${ep.mood}` : '');
   const what = ep.logline ? `｜${String(ep.logline).slice(0, 60)}` : '';
-  return `【这周剧】${title}（${stage}${extra}）${what}`;
+  // 集数事实：避免她编出「第0集/上集」
+  const fact = Number(ep.no) === 1
+    ? '｜这是第1集（首集，没有上集/第0集）'
+    : `｜这是第${ep.no}集`;
+  return `【这周剧】${title}（${stage}${extra}）${what}${fact}`;
 }
 
 function newEpisode(config, no) {

@@ -1132,12 +1132,12 @@ class Bot {
     });
     const system = promptParts.system;
     // 桥接状态接在本轮状态最后一行；旧行为路径（tail 为空）也照样带上
-    let moodHint = '';
+    let moodHint = '（时间只按本轮提示里的「现在」答，不自己换算，也不要说「十一点了」这种和实际不符的钟点。）';
     if (longChat) {
-      moodHint = '（对方想多聊：回 2~3 句、40 字以上，接住对方的话并追问一个细节，别一句结束；不要写小作文。）';
+      moodHint += '（对方想多聊：回 2~3 句、40 字以上，接住对方的话并追问一个细节，别一句结束；不要写小作文。）';
     }
     if (lifeBlock.includes('卡在')) {
-      moodHint = '（这周剧正卡着：对方问起就说一句卡在哪、有点烦，语气真实，但别丧，也别主动汇报。）';
+      moodHint += '（这周剧正卡着：对方问起就说一句卡在哪、有点烦，语气真实，但别丧，也别主动汇报。）';
     }
     const tail = [
       promptParts.tail,

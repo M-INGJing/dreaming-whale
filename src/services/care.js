@@ -276,7 +276,15 @@ function formatRecent(recent, limit = 14, extraUser = 6) {
  * mode='continue'：必须接对方最近说的具体事，禁止「吃了没/在忙吗」这类泛问候；
  * mode='share'：不提问，主动分享自己今天的一件小事/念头。
  */
-function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, mode = 'continue' } = {}) {
+const CARE_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+function careNowPhrase(date) {
+  const d = date instanceof Date ? date : new Date(date || Date.now());
+  const hh = String(d.getHours()).padStart(2, '0');
+  const mm = String(d.getMinutes()).padStart(2, '0');
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${CARE_WEEKDAYS[d.getDay()]} ${hh}:${mm}`;
+}
+
+function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, now = null, mode = 'continue' } = {}) {
   const who = String(persona.name || '鲸鲸');
   const master = String(persona.ownerName || '主人');
   const shared = [
@@ -287,8 +295,12 @@ function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, mo
     '- 不要用颜文字堆砌（最多一个），不要用「~」。',
     '- 只输出这一句话本身，不要引号，不要换行。',
   ];
-  const part = careTimePart(hour);
-  if (part) shared.push('- 现在是' + part + '，语气跟这个时间搭一点。');
+  if (now) {
+    shared.push('- 现在是 ' + careNowPhrase(now) + '（北京时间）；语气跟这个时间搭一点，别自己换算成别的钟点（比如实际 21:38 不能说「十一点了」）。');
+  } else {
+    const part = careTimePart(hour);
+    if (part) shared.push('- 现在是' + part + '，语气跟这个时间搭一点。');
+  }
 
   const lines = mode === 'share'
     ? shared.concat([

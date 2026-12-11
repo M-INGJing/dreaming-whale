@@ -10,8 +10,32 @@
 
 const features = require('../../infra/features');
 const digest = require('./digest');
+const outbox = require('./outbox');
 const style = require('./style');
 const weekly = require('./weekly');
+
+/** 最近几条分享到底发没发出去：她得知道，才不会说「刚发了」。 */
+function shareLiveBlock(config, now = new Date()) {
+  try {
+    const items = outbox.readOutbox(config) || [];
+    const cutoff = now.getTime() - 48 * 3600 * 1000;
+    const recent = items.filter((it) => it && Number(it.at || 0) >= cutoff).slice(-3).reverse();
+    if (!recent.length) return '';
+    const lines = ['【B站分享实况】'];
+    for (const it of recent) {
+      const d = new Date(Number(it.at) || Date.now());
+      const hm = `${String(d.getHours()).padStart(2, '0')}:${String(d.getMinutes()).padStart(2, '0')}`;
+      const status = it.status === 'sent' ? '已发出'
+        : it.status === 'failed' ? '发送失败'
+          : it.status === 'pending' ? '还没发出（排队/等重试）' : '正在发';
+      lines.push(`- ${hm} ${status}${it.title ? '：' + String(it.title).slice(0, 26) : ''}`);
+    }
+    lines.push('- 只有「已发出」才算发过；「发送失败」就坦白说没发出去，别对对方说「刚发了」。');
+    return lines.join('\n');
+  } catch {
+    return '';
+  }
+}
 
 function blocks(config, text, now = new Date()) {
   if (!features.isOn(config, 'bili')) return '';
@@ -28,7 +52,11 @@ function blocks(config, text, now = new Date()) {
     const s = style.blockFor(config, now);
     if (s) parts.push(s);
   } catch { /* 风格读不出来不影响回复 */ }
+  try {
+    const live = shareLiveBlock(config, now);
+    if (live) parts.push(live);
+  } catch { /* 分享实况读不出来不影响回复 */ }
   return parts.join('\n\n');
 }
 
-module.exports = { blocks, digest, style, weekly };
+module.exports = { blocks, shareLiveBlock, digest, style, weekly };
