@@ -10,6 +10,7 @@ from types import SimpleNamespace
 from contextlib import nullcontext
 from unittest.mock import patch, Mock
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # tests/：bridge_ast 在这里
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from bridge import bg_sender as bg
 

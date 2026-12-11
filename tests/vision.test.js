@@ -30,10 +30,12 @@ test('视觉模型的输出上限给满（智谱上限 1024，不能再被截断
   assert.ok(Number(cap[1]) <= 1000, '提示词上限别超过 1000 字：' + cap[1]);
 });
 
-test('桥接优先拿完整图，不拿缩略图', () => {
-  assert.match(bridgeSrc, /for _tier in \(['"]full['"], ['"]best['"]\)/, '要按 full → best 顺序取图');
-  assert.match(bridgeSrc, /tier=_tier/);
-  assert.match(bridgeSrc, /图片档位/, '要记日志，方便排查');
+test('桥接取图走界面预览（不读本地缩略图、不碰本地解密）', () => {
+  // 微信 4.x 的 .dat 是 V2 密文，取不到密钥；现在的实现是点开图片 → 截预览窗 → /api/vision。
+  assert.match(bridgeSrc, /界面预览兜底|预览窗/);
+  assert.match(bridgeSrc, /def read_image_via_ui/);
+  assert.match(bridgeSrc, /def build_preview_request/);
+  assert.match(bridgeSrc, /MAX_IMAGE_BYTES/, '截图要有大小上限');
 });
 
 test('桥接用 BOM 安全的方式读配置（否则 token 读不到，她就不理人）', () => {
@@ -132,7 +134,7 @@ test('智谱的 max_tokens 不超过 1024（超过会被 400 拒掉）', () => {
 
 test('桥接会自己把 ffmpeg 找出来，并处理 wxgf 和长截图', () => {
   assert.match(bridgeSrc, /def ensure_ffmpeg_env/);
-  assert.match(bridgeSrc, /_wxgf_to_jpg/, '要真的转码，而不是原样发');
+  assert.match(bridgeSrc, /wxgf/i, '要认出微信的 wxgf/HEVC 容器');
   assert.match(bridgeSrc, /长截图/, '长截图要分段识别');
-  assert.match(bridgeSrc, /本机 ffmpeg 没能转出来/, '转不出来要说人话');
+  assert.match(bridgeSrc, /没找到 ffmpeg|装一个/, '找不到 ffmpeg 要说人话');
 });
