@@ -365,7 +365,7 @@ function currentBlock(day, now = new Date()) {
 /** 当天已经过去的时段，给「今天干嘛了」用（没有 events 时从日程推）。 */
 function todayDigest(day, now = new Date()) {
   const events = (day.events || []).map((e) => (e && e.text ? e.text : String(e))).filter(Boolean);
-  if (events.length) return events.slice(-3);
+  if (events.length) return events.slice(-5);
   const cur = new Date(now).getHours() * 60 + new Date(now).getMinutes();
   const rows = (day.blocks || [])
     .filter((b) => {

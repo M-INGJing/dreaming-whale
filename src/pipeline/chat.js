@@ -25,6 +25,30 @@ const path = require('node:path');
  */
 const LONG_CHAT_RE = /(陪我聊|陪我说话|聊会儿|聊一会|多聊|长聊|别走|继续说|接着聊|我们聊聊|跟我聊聊|想聊聊|说说话)/;
 /**
+ * 把她自己说过的事（吃了/在/去了…）记进 life 当天事件，换会话也记得。
+ * 返回实际入档的条数，方便测试。
+ */
+function recordSelfFacts(config, text, chatType, now = new Date(), logger = null) {
+  try {
+    if (chatType !== 'private') return 0;
+    if ((config && config.life && config.life.chatWriteBack) === false) return 0;
+    const facts = selfFacts.extract(text);
+    let n = 0;
+    for (const fact of facts.slice(0, 2)) {
+      if (life.recordEvent(config, fact, now, 'chat')) {
+        n += 1;
+        logger && logger.info && logger.info('[life] 自述入档：' + fact);
+      }
+    }
+    if (logger && logger.info && facts.length && !n) logger.info('[life] 自述重复，未入档：' + facts.join(' / '));
+    return n;
+  } catch (err) {
+    if (logger && logger.warn) logger.warn('[life] 自述入档失败：' + ((err && err.message) || err));
+    return 0;
+  }
+}
+
+/**
  * 新闻/人事/政策的动态约束（放 tail，不进静态 system）：
  * 12-07 她答「张国清兼市委书记 / 上海换人了」——把热点标题里的人名和职务拼在一起。
  */
@@ -53,6 +77,7 @@ function detectLongChat(config, text, history, nowMs = Date.now()) {
 const persona = require('../persona');
 const life = require('../services/life');
 const knownFacts = require('../services/knownFacts');
+const selfFacts = require('../services/selfFacts');
 const features = require('../infra/features');
 const { matchMaster, isVerifiedOwner } = require('../core/master');
 const links = require('../adapters/links');
@@ -2238,6 +2263,10 @@ class Bot {
     text = String(text == null ? '' : text).trim();
     this.recordUsage(decision, this.usageSince(usageMark));
     const longChat = Boolean(decision.longChat);
+    // 她说的自己的事写进 life：换会话问「你今天吃啥了」也能答上来
+    try {
+      if (decision.msg) recordSelfFacts(this.config, text, decision.msg.chatType, new Date(nowMs), this.logger);
+    } catch { /* 入档失败不影响回复 */ }
     // 长聊时如果模型还是只回一句，再要一次（只重试一次，失败就用原文）
     if (longChat && String(text || '').length < 40) {
       try {
@@ -2405,4 +2434,4 @@ class Bot {
   }
 }
 
-module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError, detectLongChat, newsHintFor };
+module.exports = { Bot, extractCommand, COMMAND_HELP, isContextLengthError, detectLongChat, newsHintFor, recordSelfFacts };
