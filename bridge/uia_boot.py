@@ -541,10 +541,18 @@ def ensure(prefer_hwnd: int = 0, log=None, max_candidates: int = 6,
             if current is None:
                 continue
             wrote = False
-            if current != 1:
-                if not _write_byte(handle, addr, 1):
+            pulsed = current == 1
+            if pulsed:
+                # gate 停在 1 但树还是空壳时，单纯跳过会让 ensure 永远修不回来；
+                # 强制走一次 0 -> 1 脉冲，促使 Qt 重新构建控件树。
+                if not _write_byte(handle, addr, 0):
                     continue
                 wrote = True
+            if not _write_byte(handle, addr, 1):
+                if wrote:
+                    _write_byte(handle, addr, current)
+                continue
+            wrote = True
             # 等树长出来（有的机器要 0.5~1 秒）
             deadline = time.time() + settle
             ok = False
@@ -555,8 +563,9 @@ def ensure(prefer_hwnd: int = 0, log=None, max_candidates: int = 6,
                 time.sleep(0.2)
             if ok:
                 _remember(win["dll"], rva)
+                transition = "1 -> 0 -> 1（脉冲）" if pulsed else f"{current} -> 1"
                 say(f"UIA 自检：微信 {version} 物化成功（Weixin.dll+0x{rva:x}），"
-                    f"gate 字节 {current} -> 1")
+                    f"gate 字节 {transition}")
                 return {"ok": True, "reason": "activated", "hwnd": hwnd, "pid": pid,
                         "version": version, "rva": rva, "tree": "ok"}
             if wrote:

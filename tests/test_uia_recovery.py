@@ -39,6 +39,23 @@ class RecoveryTests(unittest.TestCase):
             foreground.assert_not_called()
             popen.assert_not_called()
 
+    def test_ensure_pulses_gate_when_byte_already_one(self):
+        # gate 停在 1 但树是空壳：必须走 1 -> 0 -> 1 脉冲，否则 ensure 永远修不回来。
+        win = dict(hwnd=123, pid=456, version='4.2.1.11', dll=r'C:\Weixin.dll', base=0x140000000)
+        writes = []
+        with patch.object(boot, 'pick_window', return_value=win), \
+                patch.object(boot, 'tree_state', side_effect=['shell', 'ok']), \
+                patch.object(boot, 'restore_wechat', return_value=False), \
+                patch.object(boot, '_open_process', return_value=(999, 0)), \
+                patch.object(boot, 'candidate_rvas', return_value=[0xb622778]), \
+                patch.object(boot, '_read_byte', return_value=1), \
+                patch.object(boot, '_write_byte', side_effect=lambda _h, _a, v: writes.append(v) or True), \
+                patch.object(boot, '_remember'), \
+                patch.object(boot, '_close'):
+            res = boot.ensure(settle=0.1)
+        self.assertEqual(res['reason'], 'activated')
+        self.assertEqual(writes, [0, 1])
+
     def test_visible_window_with_broken_tree_is_not_popped_again(self):
         win32gui = SimpleNamespace(IsWindowVisible=Mock(), IsIconic=Mock(), ShowWindow=Mock())
         with patch.dict(sys.modules, {'win32gui': win32gui, 'win32con': SimpleNamespace(SW_SHOWNOACTIVATE=4)}), \
