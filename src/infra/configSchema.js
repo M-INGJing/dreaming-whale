@@ -41,6 +41,10 @@ const FIELDS = {
   'chat.longChat.maxChars': { type: 'int', min: 100, max: 400 },
   'chat.longChat.maxBubbles': { type: 'int', min: 1, max: 12 },
   'chat.longChat.explicitTrigger': { type: 'bool' },
+  'chat.knownFacts.enabled': { type: 'bool' },
+  'chat.knownFacts.hours': { type: 'int', min: 1, max: 48 },
+  'chat.knownFacts.maxFacts': { type: 'int', min: 1, max: 12 },
+  'chat.knownFacts.maxAsked': { type: 'int', min: 0, max: 6 },
 
   // ---- 采样参数 ----
   'deepseek.temperature': { type: 'float', min: 0, max: 2 },

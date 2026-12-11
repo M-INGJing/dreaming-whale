@@ -37,6 +37,7 @@ function detectLongChat(config, text, history, nowMs = Date.now()) {
 }
 const persona = require('../persona');
 const life = require('../services/life');
+const knownFacts = require('../services/knownFacts');
 const features = require('../infra/features');
 const { matchMaster, isVerifiedOwner } = require('../core/master');
 const links = require('../adapters/links');
@@ -1015,6 +1016,19 @@ class Bot {
     const historyForTurns = (currentSeq && history.length && history[history.length - 1].seq === currentSeq)
       ? history.slice(0, -1)
       : history;
+    let knownBlock = '';
+    try {
+      const kf = (this.config.chat && this.config.chat.knownFacts) || {};
+      knownBlock = knownFacts.collect(historyForTurns, {
+        now: nowMs,
+        hours: kf.hours,
+        maxFacts: kf.maxFacts,
+        maxAsked: kf.maxAsked,
+        enabled: kf.enabled !== false,
+      }).block;
+    } catch (err) {
+      this.logger?.warn?.('[facts] 已知事实抽取失败 ' + describeError(err));
+    }
     const longChat = detectLongChat(this.config, clean.text, historyForTurns, nowMs);
     if (longChat) this.logger?.info('[长聊] 本轮回 2~3 句：' + String(clean.text || '').slice(0, 20));
     const groupParticipants = isGroup
@@ -1146,6 +1160,7 @@ class Bot {
       capabilities.block(this.config),
       capabilities.commandAbilities(this.config),
       capabilities.recentBlock(this.config, now),
+      knownBlock,
       turnState.bridgeLine,
     ].filter(Boolean).join('\n');
     // 记忆块 = 人物卡/事件/摘要 + 关系卡 + 她自己记下的长期偏好（SelfCard）+ B 站块（都可为空）

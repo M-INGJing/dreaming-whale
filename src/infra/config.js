@@ -180,6 +180,8 @@ const DEFAULT_CONFIG = {
     groupHistoryTurns: 100,
     maxBubbles: 2,
     discussionMaxChars: 400,
+    // 已聊过的事别再问：从最近对话抽事实/已问问题，拼到提示词末尾
+    knownFacts: { enabled: true, hours: 6, maxFacts: 6, maxAsked: 3 },
     emojiChance: 0,
     // 长聊模式：对方连着聊 / 明确想多聊时，放宽字数与气泡数
     longChat: {
