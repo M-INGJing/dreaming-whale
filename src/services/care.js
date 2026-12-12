@@ -193,7 +193,22 @@ const CARE_TEMPLATES = [
   '有没有什么想跟我说的',
 ];
 
-function pickTemplate(rng = Math.random, avoid = '') {
+const CARE_SHARE_TEMPLATES = [
+  '今天有点累，想跟你说句话',
+  '刚忙完一阵，想起你了',
+  '今天过得还挺快',
+  '突然想听你说两句',
+];
+
+function pickTemplate(rng = Math.random, avoid = '', mode = 'continue') {
+  const poolAll = mode === 'share' ? CARE_SHARE_TEMPLATES : null;
+  if (poolAll) {
+    const banned = String(avoid || '').trim();
+    const pool = banned ? poolAll.filter((t) => t !== banned) : poolAll;
+    const src = pool.length ? pool : poolAll;
+    const i = Math.floor(rng() * src.length);
+    return src[Math.min(src.length - 1, Math.max(0, i))];
+  }
   const banned = String(avoid || '').trim();
   const pool = banned ? CARE_TEMPLATES.filter((t) => t !== banned) : CARE_TEMPLATES;
   const src = pool.length ? pool : CARE_TEMPLATES;
@@ -276,6 +291,38 @@ function formatRecent(recent, limit = 14, extraUser = 6) {
  * mode='continue'：必须接对方最近说的具体事，禁止「吃了没/在忙吗」这类泛问候；
  * mode='share'：不提问，主动分享自己今天的一件小事/念头。
  */
+const INDOOR_SCENE = /(窝在|沙发|窗台|被窝|床上|被窝里|家里|屋里|阳台|厨房|客厅|在家)/;
+const OUTDOOR_SCENE = /(刚从展馆|逛展回来|在展馆|在商场|在街上|在市区|逛展|逛街上)/;
+
+function placeIsHome(place) {
+  const p = String(place || '');
+  if (!p) return true;
+  return /家|屋里|室内/.test(p);
+}
+
+/**
+ * 主动搭话和当前日程是否打架：
+ *   日程在外面（市区/外面/餐馆…），不许说「窝在沙发/窗台/被窝」；
+ *   日程在家，不许说「刚从展馆出来/在商场」。
+ */
+function sceneConflict(text, place) {
+  const t = String(text || '');
+  if (!t) return '';
+  if (!placeIsHome(place) && INDOOR_SCENE.test(t)) return 'indoor_while_out';
+  if (placeIsHome(place) && OUTDOOR_SCENE.test(t)) return 'outdoor_while_home';
+  return '';
+}
+
+/** 粗粒度主题：用来拦「同一件事一天主动说两遍」（尤其是发布、逛展）。 */
+function topicKeys(text) {
+  const t = String(text || '');
+  const keys = [];
+  if (/(发布|第\d+集|播放量|播放)/.test(t)) keys.push('publish');
+  if (/(逛展|展馆|看展)/.test(t)) keys.push('expo');
+  if (/(B站|视频|刷到|刷了)/.test(t)) keys.push('bili');
+  return keys;
+}
+
 const CARE_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
 function careNowPhrase(date) {
   const d = date instanceof Date ? date : new Date(date || Date.now());
@@ -284,7 +331,7 @@ function careNowPhrase(date) {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${CARE_WEEKDAYS[d.getDay()]} ${hh}:${mm}`;
 }
 
-function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, now = null, mode = 'continue' } = {}) {
+function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, now = null, mode = 'continue', lifeBlock = '' } = {}) {
   const who = String(persona.name || '鲸鲸');
   const master = String(persona.ownerName || '主人');
   const shared = [
@@ -295,6 +342,9 @@ function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, no
     '- 不要用颜文字堆砌（最多一个），不要用「~」。',
     '- 只输出这一句话本身，不要引号，不要换行。',
   ];
+  if (lifeBlock) {
+    shared.push('- 下面是你的真实日程；主动消息必须和它一致。日程说在外面（逛展/路上/市区/外面/餐馆），就不许写「窝在/沙发/窗台/被窝/床/家里/屋里」这类居家场景；日程说在家，也别编「刚从展馆出来」「在商场」。');
+  }
   if (now) {
     shared.push('- 现在是 ' + careNowPhrase(now) + '（北京时间）；语气跟这个时间搭一点，别自己换算成别的钟点（比如实际 21:38 不能说「十一点了」）。');
   } else {
@@ -502,6 +552,8 @@ module.exports = {
   CARE_TEMPLATES,
   pickTemplate,
   buildCarePrompt,
+  sceneConflict,
+  topicKeys,
   cleanCareText,
   formatMinutes,
   DEFAULT_WINDOW,
