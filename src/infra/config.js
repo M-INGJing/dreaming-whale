@@ -333,9 +333,9 @@ const DEFAULT_CONFIG = {
     // 群要额外开 allowGroups，非主人的私聊要额外开 allowOthers。
     whitelist: [],
     windows: ['09:00-12:00', '14:00-23:00'],
-    everyMinutes: 90,
+    everyMinutes: 120,
     jitterMinutes: 25,
-    maxPerDay: 6,
+    maxPerDay: 3,
     quietAfterMinutes: 20,
   },
   // 她的一天：日程 + 《AI打工实录》创作

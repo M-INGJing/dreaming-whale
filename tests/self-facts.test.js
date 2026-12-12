@@ -56,3 +56,27 @@ test('群聊不写；chatWriteBack=false 不写', () => {
   const off = tmpConfig({ life: { chatWriteBack: false } });
   assert.equal(recordSelfFacts(off, '我在剪片子', 'private', now), 0);
 });
+
+test('短回答补全：问「晚饭吃的啥」，答「炒饭吧」也记成吃了炒饭', () => {
+  assert.deepEqual(selfFacts.extract('炒饭吧 记不太清了', { prompt: '晚饭吃的啥' }), ['吃了炒饭']);
+  assert.deepEqual(selfFacts.extract('炒饭吧 记不太清了'), [], '没有问句上下文不补');
+  assert.deepEqual(selfFacts.extract('记不太清了', { prompt: '晚饭吃的啥' }), []);
+});
+
+test('recordSelfFacts 带上一句问题，短回答会进 life', () => {
+  const config = tmpConfig();
+  const now = new Date();
+  assert.equal(recordSelfFacts(config, '炒饭吧 记不太清了', 'private', now, null, '晚饭吃的啥'), 1);
+  const block = life.blockFor(config, now);
+  assert.match(block, /吃了炒饭/);
+});
+
+test('同一顿饭先说的算：已有吃了酸菜鱼，后来的炒饭不再改口', () => {
+  const config = tmpConfig();
+  const now = new Date();
+  assert.equal(recordSelfFacts(config, '吃了，酸菜鱼', 'private', now), 1);
+  assert.equal(recordSelfFacts(config, '炒饭吧', 'private', now, null, '晚饭吃的啥'), 0);
+  const block = life.blockFor(config, now);
+  assert.match(block, /吃了酸菜鱼/);
+  assert.doesNotMatch(block, /吃了炒饭/);
+});

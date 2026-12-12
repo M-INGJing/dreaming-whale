@@ -28,13 +28,19 @@ const LONG_CHAT_RE = /(陪我聊|陪我说话|聊会儿|聊一会|多聊|长聊|
  * 把她自己说过的事（吃了/在/去了…）记进 life 当天事件，换会话也记得。
  * 返回实际入档的条数，方便测试。
  */
-function recordSelfFacts(config, text, chatType, now = new Date(), logger = null) {
+function recordSelfFacts(config, text, chatType, now = new Date(), logger = null, promptText = '') {
   try {
     if (chatType !== 'private') return 0;
     if ((config && config.life && config.life.chatWriteBack) === false) return 0;
-    const facts = selfFacts.extract(text);
+    const facts = selfFacts.extract(text, { prompt: promptText });
+    // 同一顿饭以第一次说法为准：今天已经记过「吃了X」，后面的「炒饭吧」不再改口
+    let mealRecorded = false;
+    try {
+      mealRecorded = life.eventsToday(config).some((e) => /^吃了/.test(String((e && e.text) || e)));
+    } catch { mealRecorded = false; }
     let n = 0;
     for (const fact of facts.slice(0, 2)) {
+      if (/^吃了/.test(fact) && mealRecorded) continue;
       if (life.recordEvent(config, fact, now, 'chat')) {
         n += 1;
         logger && logger.info && logger.info('[life] 自述入档：' + fact);
@@ -2265,7 +2271,7 @@ class Bot {
     const longChat = Boolean(decision.longChat);
     // 她说的自己的事写进 life：换会话问「你今天吃啥了」也能答上来
     try {
-      if (decision.msg) recordSelfFacts(this.config, text, decision.msg.chatType, new Date(nowMs), this.logger);
+      if (decision.msg) recordSelfFacts(this.config, text, decision.msg.chatType, new Date(nowMs), this.logger, decision.msg.text || '');
     } catch { /* 入档失败不影响回复 */ }
     // 长聊时如果模型还是只回一句，再要一次（只重试一次，失败就用原文）
     if (longChat && String(text || '').length < 40) {

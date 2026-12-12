@@ -20,6 +20,10 @@ const BAD_CAPTURE = /^(你|他|她|它|什么|啥|吗|呢|谁|哪|不知道|不�
 const NOISE_WORDS = /(随便|不知道|不清楚|没啥|没什么|要不|行吧|算了)/;
 const SINGLE_VERB_OK = /(我|现在|正在|今天|早上|中午|下午|晚上|夜里|刚|刚刚|就|也|才|还|先)$/;
 const TIME_START = /^(今天|早上|中午|下午|晚上|夜里|凌晨|刚刚|刚才|刚)/;
+const FOOD_QUESTION = /(吃|饭|菜|餐)/;
+const FOOD_ASK = /(啥|什么|什么了|啥了|了吗|了没|吃什么)/;
+const FOOD_WORD = /(炒饭|米饭|饭|面|粉|饺子|包子|火锅|烧烤|麻辣烫|米线|汉堡|披萨|粥|汤|菜|肉|鱼|鸡|外卖|食堂|麻辣香锅|盖饭|拌饭)/;
+const FORGET_RE = /(记不太清|忘了|不记得|想不起|说不清)/;
 const SECOND_PERSON = /(你|您|他|她|它|你们|他们|她们)/;
 
 function clean(s) {
@@ -51,11 +55,23 @@ function sentenceList(text) {
     .filter(Boolean);
 }
 
+/** 短回答补全：问「晚饭吃的啥」→ 只答「炒饭吧」也要记成「吃了炒饭」。 */
+function foodAnswer(text) {
+  let s = String(text || '').split(FORGET_RE)[0];
+  s = clean(s);
+  s = s.replace(/^(就|随便|好像|大概|可能|应该)/, '').replace(/(吧|呢|啊|呀|哦|了|的|呗|嘛|哈)+$/g, '').trim();
+  if (!s || s.length > 12) return '';
+  if (/^(不|没|别)/.test(s)) return '';
+  if (!FOOD_WORD.test(s)) return '';
+  return s;
+}
+
 /**
  * @param {string} text 她这一轮说出去的话
+ * @param {{prompt?:string}} [opts] prompt=对方上一句（用于短回答补全）
  * @returns {string[]} 0~2 条自述事实（动词+宾语，可直接进 life 事件）
  */
-function extract(text) {
+function extract(text, opts = {}) {
   const source = String(text || '');
   if (!source) return [];
   const out = [];
@@ -86,7 +102,15 @@ function extract(text) {
       if (out.length >= 2) return out;
     }
   }
+  // 短回答补全：对方问「吃的啥」，她只答「炒饭吧」
+  if (!out.length) {
+    const prompt = String(opts.prompt || '');
+    if (FOOD_QUESTION.test(prompt) && FOOD_ASK.test(prompt)) {
+      const food = foodAnswer(text);
+      if (food) out.push('吃了' + food);
+    }
+  }
   return out;
 }
 
-module.exports = { extract };
+module.exports = { extract, foodAnswer };
