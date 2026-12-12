@@ -57,7 +57,9 @@ function sentenceList(text) {
 
 /** 短回答补全：问「晚饭吃的啥」→ 只答「炒饭吧」也要记成「吃了炒饭」。 */
 function foodAnswer(text) {
-  let s = String(text || '').split(FORGET_RE)[0];
+  // 只取第一个短句：「酸菜鱼，吃得挺满足」→「酸菜鱼」
+  let s = String(text || '').split(/(记不太清|忘了|不记得|想不起|说不清)/)[0];
+  s = s.split(/[，。！？；;.\n]/)[0];
   s = clean(s);
   s = s.replace(/^(就|随便|好像|大概|可能|应该)/, '').replace(/(吧|呢|啊|呀|哦|了|的|呗|嘛|哈)+$/g, '').trim();
   if (!s || s.length > 12) return '';

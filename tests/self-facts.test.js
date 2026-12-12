@@ -59,6 +59,7 @@ test('群聊不写；chatWriteBack=false 不写', () => {
 
 test('短回答补全：问「晚饭吃的啥」，答「炒饭吧」也记成吃了炒饭', () => {
   assert.deepEqual(selfFacts.extract('炒饭吧 记不太清了', { prompt: '晚饭吃的啥' }), ['吃了炒饭']);
+  assert.deepEqual(selfFacts.extract('酸菜鱼，吃得挺满足', { prompt: '你晚饭吃的啥' }), ['吃了酸菜鱼']);
   assert.deepEqual(selfFacts.extract('炒饭吧 记不太清了'), [], '没有问句上下文不补');
   assert.deepEqual(selfFacts.extract('记不太清了', { prompt: '晚饭吃的啥' }), []);
 });
