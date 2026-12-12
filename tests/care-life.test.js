@@ -102,3 +102,32 @@ test('同一件事已经有过的主题（发布/逛展）不会再发一遍', a
   const out = await careChat.careForChat(runtime, 'wxid_x', { now });
   assert.doesNotMatch(out.text, /展馆/);
 });
+
+test('空档时段用下一块的地点：17:26 不能说在家煮点（18:30 在外面吃饭）', async () => {
+  careChat._resetCareChat();
+  const config = tmpConfig();
+  const now = new Date(2026, 11, 12, 17, 26);
+  life.ensureDay(config, now);
+  const runtime = fakeRuntime(config, [
+    '晚上准备随便煮点，今天拍的参考图还没整理完呢',
+    '晚上打算出去随便吃点，懒得开火',
+  ]);
+  const out = await careChat.careForChat(runtime, 'wxid_x', { now });
+  assert.doesNotMatch(out.text, /煮点/);
+});
+
+test('重启后仍然记得今天说过展馆，不再重复', async () => {
+  careChat._resetCareChat();
+  const config = tmpConfig();
+  const now = new Date(2026, 11, 12, 18, 40);
+  life.ensureDay(config, now);
+  const file = path.join(config.paths.dataDir, 'care-recent.json');
+  fs.mkdirSync(config.paths.dataDir, { recursive: true });
+  fs.writeFileSync(file, JSON.stringify({ date: '2026-12-12', texts: ['刚从展馆出来，天已经擦黑了'] }), 'utf8');
+  const runtime = fakeRuntime(config, [
+    '展馆里那组灯我拍了半天',
+    '外面风有点大，刚点完菜',
+  ]);
+  const out = await careChat.careForChat(runtime, 'wxid_x', { now });
+  assert.doesNotMatch(out.text, /展馆/);
+});

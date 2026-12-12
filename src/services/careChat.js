@@ -1,5 +1,7 @@
 'use strict';
 
+const fs = require('node:fs');
+const path = require('node:path');
 const care = require('./care');
 const life = require('./life');
 
@@ -14,11 +16,49 @@ function nextTemplate(mode = 'continue') {
 // 最近生成的搭话（最多 5 条），用来拦住「同一句话换个说法又说一遍」。
 const recentCareTexts = [];
 
-function remember(text) {
+function todayKey(d = new Date()) {
+  const p = (n) => String(n).padStart(2, '0');
+  return d.getFullYear() + '-' + p(d.getMonth() + 1) + '-' + p(d.getDate());
+}
+
+function hasDataDir(config) {
+  return Boolean(config && config.paths && config.paths.dataDir);
+}
+
+function recentFile(config) {
+  const dir = (config && config.paths && config.paths.dataDir) || 'data';
+  return path.join(dir, 'care-recent.json');
+}
+
+/** 重启后也能记住今天说过什么：跨进程去重（发布/逛展只提一次）。 */
+function loadPersisted(config) {
+  if (!hasDataDir(config)) return;
+  try {
+    const raw = JSON.parse(fs.readFileSync(recentFile(config), 'utf8'));
+    if (raw && raw.date === todayKey() && Array.isArray(raw.texts)) {
+      for (const t of raw.texts) {
+        const text = String(t || '').trim();
+        if (text && !recentCareTexts.includes(text)) recentCareTexts.push(text);
+      }
+      while (recentCareTexts.length > 8) recentCareTexts.shift();
+    }
+  } catch { /* 没有文件/坏了就跳过 */ }
+}
+
+function persist(config) {
+  if (!hasDataDir(config)) return;
+  try {
+    fs.mkdirSync(path.dirname(recentFile(config)), { recursive: true });
+    fs.writeFileSync(recentFile(config), JSON.stringify({ date: todayKey(), texts: recentCareTexts.slice(-8) }), 'utf8');
+  } catch { /* 写不进去不影响发送 */ }
+}
+
+function remember(text, config = null) {
   const t = String(text || '').trim();
   if (!t) return;
   recentCareTexts.push(t);
-  while (recentCareTexts.length > 5) recentCareTexts.shift();
+  while (recentCareTexts.length > 8) recentCareTexts.shift();
+  if (config) persist(config);
 }
 
 function tooRepetitive(text) {
@@ -51,6 +91,29 @@ function recentMessages(runtime, chatId, personaCfg) {
   return [];
 }
 
+function minutesOfClock(text) {
+  const m = /^(\d{1,2}):(\d{2})$/.exec(String(text || '').trim());
+  if (!m) return null;
+  return Number(m[1]) * 60 + Number(m[2]);
+}
+
+/** 当前没有块时（比如 17:00-18:30 的空档），用下一块的地点判断「该在家还是在外面」。 */
+function placeOfNextBlock(day, nowDate) {
+  try {
+    const now = nowDate.getHours() * 60 + nowDate.getMinutes();
+    const rows = (day && day.blocks) || [];
+    let best = null;
+    for (const b of rows) {
+      const start = minutesOfClock(b.start);
+      if (start == null) continue;
+      if (start > now && (best == null || start < best.start)) best = { start, place: b.place };
+    }
+    return best && best.place ? String(best.place) : '';
+  } catch {
+    return '';
+  }
+}
+
 /**
  * 主动搭话的内容：她自己来找你聊一句。
  *
@@ -63,6 +126,7 @@ async function careForChat(runtime, chatId, opts = {}) {
   const personaCfg = runtime.config.persona || {};
   const name = String(personaCfg.ownerName || '主人');
   const nowDate = opts.now instanceof Date ? opts.now : new Date();
+  loadPersisted(runtime.config || {});
   const hour = nowDate.getHours();
   // 她此刻的真实日程：主动消息必须和它一致（12-12：日程在逛展，她 15:47 说窝沙发）
   let lifeBlock = '';
@@ -71,7 +135,7 @@ async function careForChat(runtime, chatId, opts = {}) {
     lifeBlock = life.blockFor(runtime.config || {}, nowDate) || '';
     const day = life.ensureDay(runtime.config || {}, nowDate);
     const cur = life.currentBlock(day, nowDate);
-    place = cur && cur.place ? String(cur.place) : '';
+    place = cur && cur.place ? String(cur.place) : placeOfNextBlock(day, nowDate);
   } catch {
     lifeBlock = '';
     place = '';
@@ -86,7 +150,7 @@ async function careForChat(runtime, chatId, opts = {}) {
 
   if (runtime.llm.isMock) {
     const text = nextTemplate(mode);
-    remember(text);
+    remember(text, runtime.config);
     return { ok: true, text, mock: true, hour, mode };
   }
 
@@ -136,7 +200,7 @@ async function careForChat(runtime, chatId, opts = {}) {
       if (acceptable(retry, alt)) text = retry;
     }
     if (!acceptable(text, mode)) text = nextTemplate(mode);
-    remember(text);
+    remember(text, runtime.config);
     return { ok: true, text, mock: false, hour, mode };
   } catch (err) {
     runtime.logger.warn('搭话模型失败，用内置台词：' + (err && err.message));

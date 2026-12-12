@@ -291,7 +291,7 @@ function formatRecent(recent, limit = 14, extraUser = 6) {
  * mode='continue'：必须接对方最近说的具体事，禁止「吃了没/在忙吗」这类泛问候；
  * mode='share'：不提问，主动分享自己今天的一件小事/念头。
  */
-const INDOOR_SCENE = /(窝在|沙发|窗台|被窝|床上|被窝里|家里|屋里|阳台|厨房|客厅|在家)/;
+const INDOOR_SCENE = /(窝在|沙发|窗台|被窝|床上|被窝里|家里|屋里|阳台|厨房|客厅|在家|煮点|煮饭|做饭|下厨|开火)/;
 const OUTDOOR_SCENE = /(刚从展馆|逛展回来|在展馆|在商场|在街上|在市区|逛展|逛街上)/;
 
 function placeIsHome(place) {
