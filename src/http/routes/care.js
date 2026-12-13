@@ -9,15 +9,18 @@
  */
 
 const care = require('../../services/care');
+const careCounter = require('../../services/careCounter');
 const { careForChat } = require('../../services/careChat');
-const { json } = require('../util');
+const { json, readBody } = require('../util');
 
 module.exports = function register(router) {
   // 桥接定时来问「现在该发吗、发给谁」
   router.get('/api/care/due', (runtime, req, res, info) => {
     const q = info.url;
     const last = Number(q.searchParams.get('last') || 0);
-    const sentToday = Number(q.searchParams.get('sentToday') || 0);
+    const bridgeSent = Number(q.searchParams.get('sentToday') || 0);
+    // 桥接的 care-state 可能丢计数（重启/写失败）；内核自己记一份，取最大值
+    const sentToday = Math.max(Number.isFinite(bridgeSent) ? bridgeSent : 0, careCounter.read(runtime.config));
     const active = String(q.searchParams.get('active') || '')
       .split(/[\n,;，；\s]+/)
       .map((x) => x.trim())
@@ -40,6 +43,29 @@ module.exports = function register(router) {
       maxPerDay: out.maxPerDay,
       now: out.now || '',
     });
+  });
+
+  // 桥接发送成功后回写：主动消息也要进她的记忆，否则下一轮她会说「我没说过」
+  router.post('/api/care/sent', async (runtime, req, res) => {
+    try {
+      const body = await readBody(req).catch(() => ({}));
+      const chatId = String((body && body.chatId) || '').trim();
+      const text = String((body && body.text) || '').trim();
+      if (!chatId || !text) return json(res, 400, { ok: false, error: '缺少 chatId/text' });
+      const isGroup = body.chatType === 'group' || /@chatroom$/i.test(chatId);
+      const key = (isGroup ? 'wechat:g:' : 'wechat:u:') + chatId;
+      runtime.store.appendMessage(key, {
+        role: 'assistant',
+        text,
+        ts: Number(body.at) || Date.now(),
+        source: 'care',
+      });
+      const count = careCounter.bump(runtime.config);
+      return json(res, 200, { ok: true, count });
+    } catch (err) {
+      runtime.logger.warn('主动搭话回写失败：' + ((err && err.message) || 'unknown'));
+      return json(res, 500, { ok: false, error: '回写失败' });
+    }
   });
 
   // 生成那句关心的话（带最近聊天上下文，避免每次同一句）

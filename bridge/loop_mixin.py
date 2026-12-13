@@ -114,6 +114,15 @@ class LoopMixin:
                     G.log('主动搭话发送失败，15 分钟后再试')
                 else:
                     save_state({'lastTs': G.time.time(), 'day': today, 'count': sent + 1})
+                    # 主动消息也要进内核记忆，否则下一轮她会说「我没说过」
+                    try:
+                        G.LOCAL_HTTP.post(base + '/api/care/sent',
+                                          json={'chatId': u,
+                                                'chatType': 'group' if str(u).endswith('@chatroom') else 'private',
+                                                'text': text},
+                                          timeout=8)
+                    except Exception as e2:
+                        G.log('主动搭话回写记忆失败：', repr(e2))
             except Exception as e:
                 G.log('主动搭话发送失败：', repr(e))
                 save_state({'lastTs': G.time.time(), 'day': today, 'count': sent,
