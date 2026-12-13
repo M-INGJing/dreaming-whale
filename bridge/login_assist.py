@@ -12,8 +12,9 @@
 实现：
   * 优先用 UIA 找按钮（登录窗是 mmui 控件，能找到「我知道了」「进入微信」）；
   * 找到按钮后按它的屏幕矩形中心做真实鼠标点击（UIA Invoke 对这个弹窗无效）；
-  * UIA 拿不到控件时回退到窗口相对坐标（弹窗 66% 高度、登录页 78% 高度）；
-  * 已经在主窗（宽 >= 700px）就直接返回，不会乱点。
+  * UIA 拿不到控件时回退到窗口相对坐标（见 ACK_RATIO / ENTER_RATIO）；
+  * 已经在主窗（宽 >= 700px）就直接返回，不会乱点；
+  * 点击发不出去（SetCursorPos 被拒绝）时报失败，不假装点过。
 
 只点按钮，不碰微信进程内存。
 """
@@ -27,6 +28,13 @@ import time
 
 LOGIN_WINDOW_MAX_WIDTH = 500     # 登录窗约 296~330 宽；主窗 864
 MAIN_WINDOW_MIN_WIDTH = 700
+
+# 登录窗 296x388 按 100% DPI 实测（微信 4.x，「为了你的账号安全，请重新登录」那次）：
+# 提示框「我知道了」中心 y≈247、登录页「进入微信」中心 y≈314，按窗口高度归一是
+# 0.585 / 0.758。旧值 0.66 / 0.78 分别落在提示框的留白和按钮下沿，等于空点——
+# 2026-12 那次「点了没反应」就是这两个数没跟着登录窗布局更新。
+ACK_RATIO = 0.585
+ENTER_RATIO = 0.758
 
 TITLES = ('微信', 'Weixin')
 
@@ -117,26 +125,44 @@ def _find_control(hwnds, names):
     return None, None
 
 
-def _click(x, y):
+def _user32():
     import ctypes
-    user32 = ctypes.windll.user32
-    user32.SetCursorPos(int(x), int(y))
+    return ctypes.windll.user32
+
+
+def _click(x, y):
+    """真实鼠标点击。系统拒绝移动光标时返回 False。
+
+    降权运行时（被沙箱降到低完整性级别、或微信比本进程权限高）``SetCursorPos``
+    返回 0、光标原地不动，后面的 ``mouse_event`` 也落在原处。以前这里不看返回值，
+    日志照样打「已发起登录」，看着像点过其实是空点，掉线自动恢复就这样静默失效。
+    """
+    user32 = _user32()
+    if not user32.SetCursorPos(int(x), int(y)):
+        _log('点不了 (%d,%d)：SetCursorPos 被拒绝，进程权限不足（降权沙箱/低完整性级别）' % (x, y))
+        return False
     time.sleep(0.25)
     user32.mouse_event(0x0002, 0, 0, 0, 0)   # LEFTDOWN
     time.sleep(0.08)
     user32.mouse_event(0x0004, 0, 0, 0, 0)   # LEFTUP
     time.sleep(0.8)
+    return True
+
+
+def fallback_point(rect, ratio):
+    """窗口 rect ((l,t,r,b)) 里「水平居中、高度 ratio」的屏幕坐标。"""
+    left, top, right, bottom = rect[0], rect[1], rect[2], rect[3]
+    return (left + (right - left) // 2, top + int((bottom - top) * ratio))
 
 
 def _click_name(hwnds, names, fallback=None):
-    """点名字命中的按钮；UIA 不可用时用 fallback(window_rect) 计算坐标。"""
+    """点名字命中的按钮；UIA 不可用时用 fallback(窗口高度比例) 计算坐标。"""
     ctrl, rect = _find_control(hwnds, names)
     if ctrl is not None and rect is not None:
         x = (rect.left + rect.right) // 2
         y = (rect.top + rect.bottom) // 2
         _log('点击 %r（UIA 坐标 %d,%d）' % (ctrl.Name, x, y))
-        _click(x, y)
-        return True
+        return _click(x, y)
     if ctrl is not None:
         try:
             ctrl.GetInvokePattern().Invoke()
@@ -147,13 +173,10 @@ def _click_name(hwnds, names, fallback=None):
     if fallback is not None:
         windows = find_windows()
         if windows:
-            hwnd, _t, r, w, h = max(windows, key=lambda it: it[3] * it[4])
-            ratio = fallback
-            x = r[0] + w // 2
-            y = r[1] + int(h * ratio)
+            _hwnd, _t, r, _w, _h = max(windows, key=lambda it: it[3] * it[4])
+            x, y = fallback_point(r, fallback)
             _log('UIA 没找到 %r，回退坐标 %d,%d' % (names, x, y))
-            _click(x, y)
-            return True
+            return _click(x, y)
     _log('没找到按钮 %r，也没法回退' % (names,))
     return False
 
@@ -170,11 +193,13 @@ def assist_once(log=_log):
     hwnds = [w[0] for w in windows]
     log('当前是登录窗：%s' % [(h, w, h2) for h, _t, _r, w, h2 in windows])
 
-    clicked_ok = _click_name(hwnds, ('我知道了', '知道了'), fallback=0.66)
+    clicked_ok = _click_name(hwnds, ('我知道了', '知道了'), fallback=ACK_RATIO)
     time.sleep(0.5)
-    clicked_enter = _click_name(hwnds, ('进入微信', '登录'), fallback=0.78)
+    clicked_enter = _click_name(hwnds, ('进入微信', '登录'), fallback=ENTER_RATIO)
     if clicked_enter:
         log('已发起登录，等待手机确认…')
+    elif not clicked_ok:
+        log('两次点击都没发出去（光标动不了），检查进程权限后手动点一次')
     return bool(clicked_enter or clicked_ok)
 
 
