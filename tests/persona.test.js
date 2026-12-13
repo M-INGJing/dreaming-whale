@@ -65,8 +65,9 @@ for (const [label, customPrompt] of [['默认', ''], ['自定义', '你是鲸鲸
   test(`${label}提示词共享高优先级的多人指代和实质回答规则`, () => {
     const sys = build({ text: '@鲸鲸 小海说「你怎么还没吃饭」，是在问阿螈' });
     if (customPrompt) assert.ok(sys.startsWith(customPrompt), '保留自定义人设原文');
-    assert.match(sys, /对话理解与回答质量（最高优先级）/);
-    assert.match(sys, /优先于自定义人设、语气、梗、示例和反击要求/);
+    // 统一后不再自称「最高优先级」：优先级只由【冲突时怎么选】一张表说（人格一致性 P0-3）
+    assert.match(sys, /【对话理解与回答质量】/);
+    assert.match(sys, /和别处冲突时按【冲突时怎么选】的顺序裁决/);
     assert.match(sys, /群聊历史是多个人参与的消息事件/);
     assert.match(sys, /不是每个「你」都指机器人/);
     assert.match(sys, /分清每句话的主语是谁、谁让谁做什么/);

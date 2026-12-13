@@ -1178,6 +1178,7 @@ class Bot {
     }
     const promptParts = persona.buildPromptParts({
       config: this.config,
+      sessionKey: key,
       msg: { ...msg, lifeState: Boolean(lifeBlock), longChat, senderName: displayName, chatTitle: msg.chatTitle || session.title, isMaster, atMe, addressedToBot: Boolean(atMe || msg.replyToBot), mentionedNames, groupParticipants, linkText, discussion, groupStyleText, fight, fightDirty, fightOnMaster, voiceRequested, replyToName: msg.replyToName, ts: nowMs },
       profile,
       // 记忆不再进 system：人物卡/事件/摘要统一放最后一条 user 消息（mem.block）
@@ -2071,8 +2072,13 @@ class Bot {
       const clauses = (text.match(/[^，。！？!?；;\n]+/g) || [])
         .map((s) => s.trim().replace(/^[，。！？!?；;]+|[，。！？!?；;~～…]+$/g, ''))
         .filter(Boolean);
+      // 认真讨论 / 长聊是长文，标点要留着，别按逗号重排成一条条短句
+      const shortChat = !longChat && !msg.discussion;
       if (clauses.length > 1 && clauses.length <= maxBubbles) {
         bubbles = clauses;
+      } else if (shortChat && clauses.length > maxBubbles) {
+        // 分句比气泡多：按顺序装箱，而不是退回 splitBubbles（它只认句末标点，逗号句会整条发出去）
+        bubbles = persona.packClauses(clauses, maxBubbles);
       } else {
         bubbles = persona.splitBubbles(text, { maxChars, maxBubbles })
           .map((b) => String(b || '').trim().replace(/[~～]+$/g, '').replace(/[。！!…]+$/g, ''))

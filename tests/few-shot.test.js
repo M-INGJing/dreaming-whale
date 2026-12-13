@@ -89,3 +89,128 @@ test('sample：没有 dataDir 或没有合格对话时返回 null', () => {
   fs.rmSync(root, { recursive: true, force: true });
   fewShot.reset();
 });
+
+/* ─────────────── 人格一致性 P0-1：隔离、失效、丢高风险自述 ─────────────── */
+
+const { chatHash } = require('../src/memory/hash');
+
+function writeChat(dataDir, chatId, chatType, messages) {
+  const dir = path.join(dataDir, 'memory', 'chats', chatHash(chatId));
+  fs.mkdirSync(dir, { recursive: true });
+  fs.writeFileSync(path.join(dir, 'meta.json'), JSON.stringify({ version: 2, chatId, chatType }), 'utf8');
+  fs.writeFileSync(
+    path.join(dir, 'messages.jsonl'),
+    messages.map((m) => JSON.stringify(m)).join('\n') + '\n',
+    'utf8',
+  );
+  return dir;
+}
+
+test('高风险自述不入池，日常状态句保留', () => {
+  assert.equal(fewShot.hasSelfClaim('我今年 18 岁'), true);
+  assert.equal(fewShot.hasSelfClaim('我在深圳读的'), true);
+  assert.equal(fewShot.hasSelfClaim('我是程序员'), true);
+  assert.equal(fewShot.hasSelfClaim('我在上海上班'), true);
+  assert.equal(fewShot.hasSelfClaim('我读的是计算机专业'), true);
+  assert.equal(fewShot.hasSelfClaim('我在看剧'), false, '日常状态句要留');
+  assert.equal(fewShot.hasSelfClaim('我刚吃完饭'), false);
+  assert.equal(fewShot.goodAssistant('我在深圳读的'), false, '带自述的回复不能当示例');
+  assert.equal(fewShot.goodAssistant('在，咋啦'), true);
+});
+
+test('按 chatId 隔离：别的聊天的原话不进提示词', () => {
+  fewShot.reset();
+  const { root, dataDir } = tmpData();
+  writeChat(dataDir, 'wechat:u:A', 'private', [
+    { role: 'user', text: '在吗', ts: 1 },
+    { role: 'assistant', text: '在的，咋啦', ts: 2 },
+  ]);
+  writeChat(dataDir, 'wechat:u:B', 'private', [
+    { role: 'user', text: '今天股票跌了', ts: 3 },
+    { role: 'assistant', text: '别看账户了，先吃饭', ts: 4 },
+  ]);
+  const config = { paths: { dataDir } };
+
+  const a = fewShot.sample(config, { chatId: 'wechat:u:A', chatType: 'private', maxPairs: 4 });
+  const b = fewShot.sample(config, { chatId: 'wechat:u:B', chatType: 'private', maxPairs: 4 });
+  assert.ok(a.join('\n').includes('在的，咋啦'));
+  assert.ok(!a.join('\n').includes('股票'), 'A 的提示词里不该出现 B 的原话');
+  assert.ok(b.join('\n').includes('股票'));
+  assert.ok(!b.join('\n').includes('在的，咋啦'));
+  // 两个会话各有一份缓存，互不覆盖
+  assert.ok(fewShot.sample(config, { chatId: 'wechat:u:A', chatType: 'private' }).join('\n').includes('在的，咋啦'));
+
+  fs.rmSync(root, { recursive: true, force: true });
+  fewShot.reset();
+});
+
+test('没给 chatId 时按场景过滤：私聊不拿群聊样例', () => {
+  fewShot.reset();
+  const { root, dataDir } = tmpData();
+  writeChat(dataDir, 'wechat:u:A', 'private', [
+    { role: 'user', text: '在吗', ts: 1 },
+    { role: 'assistant', text: '在的，咋啦', ts: 2 },
+  ]);
+  writeChat(dataDir, 'wechat:g:G', 'group', [
+    { role: 'user', text: '发点图', ts: 3 },
+    { role: 'assistant', text: '发点鱼片看', ts: 4 },
+  ]);
+  const config = { paths: { dataDir } };
+  const priv = fewShot.sample(config, { chatType: 'private', maxPairs: 4 });
+  assert.ok(priv.join('\n').includes('在的，咋啦'));
+  assert.ok(!priv.join('\n').includes('鱼片'), '私聊不该拿群聊样例');
+  const group = fewShot.sample(config, { chatType: 'group', maxPairs: 4 });
+  assert.ok(group.join('\n').includes('鱼片'));
+  fs.rmSync(root, { recursive: true, force: true });
+  fewShot.reset();
+});
+
+test('缓存键带 personaVersion 与人设文件 mtime：换人设就重抽', () => {
+  fewShot.reset();
+  const { root, dataDir } = tmpData();
+  writeChat(dataDir, 'wechat:u:A', 'private', [
+    { role: 'user', text: '在吗', ts: 1 },
+    { role: 'assistant', text: '在的，咋啦', ts: 2 },
+  ]);
+  const config = { paths: { dataDir }, persona: { personaVersion: 'v1' } };
+  assert.ok(fewShot.sample(config, { chatId: 'wechat:u:A' }));
+
+  // 换版本：缓存键变了，旧样例不该再命中
+  const config2 = { paths: { dataDir }, persona: { personaVersion: 'v2' } };
+  const before = fewShot.lastStats().key;
+  fewShot.sample(config2, { chatId: 'wechat:u:A' });
+  assert.notEqual(fewShot.lastStats().key, before, '换人设版本要重抽');
+
+  fs.rmSync(root, { recursive: true, force: true });
+  fewShot.reset();
+});
+
+test('人设改动之前的消息不入池（那些是上一版人设说的）', () => {
+  fewShot.reset();
+  const { root, dataDir } = tmpData();
+  writeChat(dataDir, 'wechat:u:A', 'private', [
+    { role: 'user', text: '在吗', ts: 1 },
+    { role: 'assistant', text: '在的，咋啦', ts: 2 },
+  ]);
+  // 造一个「刚刚改过人设」的文件：mtime 远晚于消息时间
+  fs.writeFileSync(path.join(dataDir, 'persona.json'), JSON.stringify({ name: '鲸小梦' }), 'utf8');
+  const config = { paths: { dataDir }, persona: { personaVersion: 'v1' } };
+  assert.equal(fewShot.sample(config, { chatId: 'wechat:u:A' }), null, '旧人设时期的话不该当当前样例');
+  assert.equal(fewShot.lastStats().used, 0);
+  fs.rmSync(root, { recursive: true, force: true });
+  fewShot.reset();
+});
+
+test('渲染带兜底句：示例里的事不是你的经历', () => {
+  fewShot.reset();
+  const { root, dataDir } = tmpData();
+  writeChat(dataDir, 'wechat:u:A', 'private', [
+    { role: 'user', text: '在吗', ts: 1 },
+    { role: 'assistant', text: '在的，咋啦', ts: 2 },
+  ]);
+  const lines = fewShot.sample({ paths: { dataDir } }, { chatId: 'wechat:u:A' });
+  assert.equal(lines[0], '【说话示例（只学语气，别照抄）】');
+  assert.match(lines[1], /示例里的事不是你的经历/);
+  fs.rmSync(root, { recursive: true, force: true });
+  fewShot.reset();
+});

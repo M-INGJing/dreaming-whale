@@ -42,6 +42,57 @@ const CONFIG_PATHS = {
   groupHistoryTurns: 'chat.groupHistoryTurns',
 };
 
+/* ------------------------------------------------------------------ */
+/* 人设本体只归 data/persona.json。                                      */
+/* config.json 里同名的 persona.name / age / job / appearance /          */
+/* personality / background 是历史遗留：加载时会被 persona.json 盖掉，    */
+/* 改它没反应，但任何读配置的人都会以为它权威（两套年龄就是这么来的）。    */
+/* 这里不自动迁移（迁移会把「恢复默认」后的旧值又搬回来），只在启动时提示：  */
+/* 哪几个键被覆盖了、哪几个还在用 config.json 的值。                      */
+/* ------------------------------------------------------------------ */
+const PERSONA_ONLY = ['name', 'age', 'job', 'appearance', 'personality', 'background'];
+const _warned = new Set();
+
+function personaLogger(config) {
+  return (config && (config.__logger || config.logger)) || null;
+}
+
+/** 同一句话只提示一次（apply 会在启动和每次写配置时都跑） */
+function warnOnce(config, message) {
+  if (_warned.has(message)) return;
+  _warned.add(message);
+  const log = personaLogger(config);
+  if (log && typeof log.warn === 'function') log.warn(message);
+}
+
+/** 测试用：清掉「已提示过」的记录 */
+function resetWarnings() {
+  _warned.clear();
+}
+
+/**
+ * 检查 config.json 与 persona.json 的人设本体字段是否打架。
+ * @returns {{ignored: string[], fallback: string[]}}
+ */
+function personaConflicts(config, data) {
+  const ignored = [];
+  const fallback = [];
+  for (const key of PERSONA_ONLY) {
+    const fromFile = data[key];
+    const inConfig = configHasPath(config, `persona.${key}`);
+    if (fromFile === undefined) {
+      if (inConfig) fallback.push(key);
+      continue;
+    }
+    if (!inConfig) continue;
+    const cur = config.persona ? config.persona[key] : undefined;
+    if (String(cur === undefined ? '' : cur) !== String(fromFile === undefined ? '' : fromFile)) {
+      ignored.push(`${key}（config.json: ${cur} → persona.json: ${fromFile}）`);
+    }
+  }
+  return { ignored, fallback };
+}
+
 function normalized(key, value) {
   if (key === 'links' || key === 'freeChat') return Boolean(value);
   if (key === 'mutedGroups') return value;
@@ -214,6 +265,16 @@ function clear(config) {
 function apply(config, data) {
   data = data || {};
   if (!config.persona) config.persona = {};
+  // 两处存储的冲突先说清楚，再往下合并（否则日志里只有「她说 18」，看不出是哪份在生效）
+  const conflicts = personaConflicts(config, data);
+  if (conflicts.ignored.length) {
+    warnOnce(config, 'config.json 的人设字段已被 data/persona.json 覆盖，已忽略：'
+      + conflicts.ignored.join('；') + '。人设请在「人设」页改（写入 data/persona.json）。');
+  }
+  if (conflicts.fallback.length) {
+    warnOnce(config, 'data/persona.json 没写这几个字段，当前仍用 config.json 的值：'
+      + conflicts.fallback.join('、') + '。在人设页保存一次即可让它们落到 persona.json。');
+  }
   config.persona.stylePreset = data.preset || '';
   config.persona.styleText = data.text || '';
   config.persona.emojiLevel = data.emoji || '';
@@ -308,4 +369,4 @@ function recordTune(config, { field, msg } = {}) {
   }
 }
 
-module.exports = { load, save, clear, apply, summary, recordTune };
+module.exports = { load, save, clear, apply, summary, recordTune, personaConflicts, resetWarnings, PERSONA_ONLY };

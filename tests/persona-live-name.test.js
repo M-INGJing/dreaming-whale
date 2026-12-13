@@ -60,8 +60,10 @@ test('自定义人设中的旧名字不盖过当前设置，主人称呼不授�
   const make = (isMaster) => persona.buildPromptParts({ config: app.runtime.config,
     msg: { chatType: 'private', senderName: '测试成员', isMaster, text: '你叫什么' }, profile: {}, now: new Date() });
   const master = make(true);
-  assert.match(master.system, /你现在的名字是「小鱼」/);
-  assert.match(master.system, /当前称呼为「老大」/);
-  assert.match(master.system, /旧名字与旧称呼仅是历史，不沿用/);
+  // 名字 / 称呼的权威块已并进【她是谁（唯一权威版）】
+  assert.match(master.system, /【她是谁（唯一权威版）】/);
+  assert.match(master.system, /名字「小鱼」/);
+  assert.match(master.system, /称呼为「老大」/);
+  assert.match(master.system, /都是她以前说错或过时的，不再沿用/);
   assert.match(make(false).system, /当前发言者不是主人|没有命令权/);
 });
