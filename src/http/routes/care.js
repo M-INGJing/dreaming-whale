@@ -9,7 +9,6 @@
  */
 
 const care = require('../../services/care');
-const careCounter = require('../../services/careCounter');
 const { careForChat } = require('../../services/careChat');
 const { json, readBody } = require('../util');
 
@@ -18,9 +17,7 @@ module.exports = function register(router) {
   router.get('/api/care/due', (runtime, req, res, info) => {
     const q = info.url;
     const last = Number(q.searchParams.get('last') || 0);
-    const bridgeSent = Number(q.searchParams.get('sentToday') || 0);
-    // 桥接的 care-state 可能丢计数（重启/写失败）；内核自己记一份，取最大值
-    const sentToday = Math.max(Number.isFinite(bridgeSent) ? bridgeSent : 0, careCounter.read(runtime.config));
+    const sentToday = Number(q.searchParams.get('sentToday') || 0);
     const active = String(q.searchParams.get('active') || '')
       .split(/[\n,;，；\s]+/)
       .map((x) => x.trim())
@@ -60,8 +57,7 @@ module.exports = function register(router) {
         ts: Number(body.at) || Date.now(),
         source: 'care',
       });
-      const count = careCounter.bump(runtime.config);
-      return json(res, 200, { ok: true, count });
+      return json(res, 200, { ok: true });
     } catch (err) {
       runtime.logger.warn('主动搭话回写失败：' + ((err && err.message) || 'unknown'));
       return json(res, 500, { ok: false, error: '回写失败' });

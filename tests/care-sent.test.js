@@ -11,7 +11,6 @@ const path = require('node:path');
 const { Readable } = require('node:stream');
 
 const register = require('../src/http/routes/care');
-const careCounter = require('../src/services/careCounter');
 
 function makeConfig() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-care-sent-'));
@@ -68,7 +67,6 @@ test('私聊主动消息回写到 wechat:u: 并计数', async () => {
   assert.equal(appended[0].key, 'wechat:u:wxid_x');
   assert.equal(appended[0].msg.role, 'assistant');
   assert.match(appended[0].msg.text, /递糖/);
-  assert.equal(careCounter.read(config), 1);
 });
 
 test('群聊回写到 wechat:g:', async () => {
@@ -82,16 +80,4 @@ test('缺 text 不写', async () => {
   const out = await postSent(handlers, runtime, { chatId: 'wxid_x' });
   assert.equal(out.status, 400);
   assert.equal(appended.length, 0);
-});
-
-test('due 判断取内核计数：发了 3 条后当天不再发', async () => {
-  const config = makeConfig();
-  const { handlers, runtime } = setup(config);
-  for (let i = 0; i < 3; i += 1) await postSent(handlers, runtime, { chatId: 'wxid_x', text: '第' + i + '条' });
-  const res = fakeRes();
-  const info = { url: new URL('http://x/api/care/due?last=0&sentToday=0&active=') };
-  await handlers['GET /api/care/due'](runtime, {}, res, info);
-  const data = JSON.parse(res.body);
-  assert.equal(data.due, false);
-  assert.equal(data.reason, 'daily_cap');
 });
