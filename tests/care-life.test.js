@@ -123,7 +123,8 @@ test('重启后仍然记得今天说过展馆，不再重复', async () => {
   life.ensureDay(config, now);
   const file = path.join(config.paths.dataDir, 'care-recent.json');
   fs.mkdirSync(config.paths.dataDir, { recursive: true });
-  fs.writeFileSync(file, JSON.stringify({ date: '2026-12-12', texts: ['刚从展馆出来，天已经擦黑了'] }), 'utf8');
+  const today = (() => { const d = new Date(); const p2 = (n) => String(n).padStart(2, '0'); return d.getFullYear() + '-' + p2(d.getMonth() + 1) + '-' + p2(d.getDate()); })();
+  fs.writeFileSync(file, JSON.stringify({ date: today, texts: ['刚从展馆出来，天已经擦黑了'] }), 'utf8');
   const runtime = fakeRuntime(config, [
     '展馆里那组灯我拍了半天',
     '外面风有点大，刚点完菜',
