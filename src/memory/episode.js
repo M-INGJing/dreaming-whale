@@ -212,6 +212,31 @@ async function closeEpisode({ chat, chatStore, llm = null, logger = null, now = 
     }
 
     // 幂等标记 + 清空 L3
+    // 长期记忆：episode 摘要另存一份档案（episodes.jsonl）。之后原文被裁、事件被淘汰，也能按话题翻到这一段。
+    try {
+      const primaryEvent = (extracted.events || [])[0] || {};
+      const kws = [];
+      for (const ev of extracted.events || []) {
+        for (const k of ev.keywords || []) if (k && !kws.includes(k)) kws.push(String(k));
+      }
+      const firstUser = messages.find((m) => m.role === 'user' && m.text);
+      const title = String(primaryEvent.title || ep.activeTopic || (firstUser && firstUser.text) || '一段聊天')
+        .replace(/\s+/g, ' ').slice(0, 40);
+      chatStore.appendEpisode(chat, {
+        id: ep.id,
+        date,
+        title,
+        summary: summaryText,
+        keywords: kws.slice(0, 12),
+        participants: allUids,
+        fromSeq: ep.messageSeqFrom,
+        toSeq: ep.messageSeqTo,
+        messageCount: messages.length,
+        at: now,
+      });
+    } catch (err) {
+      if (logger) logger.warn('写 episode 档案失败：' + describeError(err));
+    }
     chat.meta.closedEpisodes = [...(chat.meta.closedEpisodes || []), ep.id].slice(-LIMITS.closedEpisodeMemory);
     chat.meta.lastClosedEpisodeId = ep.id;
     compression.resetSummary(chat, {

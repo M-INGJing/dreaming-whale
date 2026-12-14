@@ -50,6 +50,16 @@ const LIMITS = Object.freeze({
   retrievalMinScore: 0.25,
   mmrLambda: 0.7,
 
+  // 长期记忆：旧对话原文 / 旧 episode 的按话题回忆（从 recent 分片里划出，默认 0=关闭）
+  recallTokens: 800,
+  recallMaxTokens: 1200,
+  recallEpisodeTopK: 2,
+  recallMessageTopK: 3,
+  recallMessageMinScore: 0.38,
+  recallEpisodeMinScore: 0.3,
+  recallHalfLifeDays: 30,
+  recallEpisodeHalfLifeDays: 45,
+
   // 原文 / 事件保留
   maxMessagesPerChat: 2000,
   rawRetentionDays: 90,

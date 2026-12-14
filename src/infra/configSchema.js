@@ -133,6 +133,8 @@ const FIELDS = {
   // 启动器里可以用输入框手填任意值，但 system + 它超过 hardTotalTokens（64,000）时会被拒绝，
   // 那个提示由 /api/budget/estimate 的 overHardLimit 在界面上提前给出来。
   'memory.dialogueBudget': { type: 'int', min: 1000 },
+  // 长期记忆回忆（旧对话原文/旧 episode）token 预算；0 = 关闭
+  'memory.recallTokens': { type: 'int', min: 0, max: 2000 },
   'memory.maxSessions': { type: 'int', min: 1, max: 10000 },
   'memory.maxMessages': { type: 'int', min: 2, max: 2000 },
   'memory.maxNotesPerUser': { type: 'int', min: 0, max: 200 },

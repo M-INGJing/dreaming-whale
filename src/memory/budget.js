@@ -40,10 +40,10 @@ class BudgetExceededError extends Error {
  *   reserveTokens:number, relationsTokens:number, plan:object
  * }}
  */
-function buildBudget(system, { dialogueBudget = LIMITS.dialogueBudget, relations = false, turns = [] } = {}) {
+function buildBudget(system, { dialogueBudget = LIMITS.dialogueBudget, relations = false, recallTokens = 0, turns = [] } = {}) {
   const systemTokens = estimateTokens(system);
   const requested = Math.max(0, Number(dialogueBudget) || LIMITS.dialogueBudget);
-  const plan = budgetPlan.planBudget(requested, { relations });
+  const plan = budgetPlan.planBudget(requested, { relations, recallTokens });
   const estimatedPromptTokens = estimatePrompt(system, turns);
   return {
     systemTokens,
@@ -60,6 +60,7 @@ function buildBudget(system, { dialogueBudget = LIMITS.dialogueBudget, relations
     recentMaxTokens: plan.recent,
     reserveTokens: plan.reserve,
     relationsTokens: plan.relations,
+    recallTokens: plan.recall || 0,
     plan,
   };
 }

@@ -19,6 +19,7 @@ const extractor = require('./extractor');
 const migrate = require('./migrate');
 const budgetPlan = require('./budgetPlan');
 const relations = require('./relations');
+const recallMod = require('./recall');
 const { LIMITS, DAY_MS } = require('./constants');
 const { estimateTokens, estimateBudgetTokens } = require('./tokens');
 const { describeError } = require('../infra/errors');
@@ -79,10 +80,12 @@ class Store {
       // 分片（recent / memory / summary / reserve / relations）全部由 budgetPlan 按比例算出来，
       // 这里只保存用户可调的那一个数。
       dialogueBudget: Number(limits.dialogueBudget) || LIMITS.dialogueBudget,
+      // 长期记忆回忆预算：显式传了才开（0=关闭）；app 从 config.memory.recallTokens 传入
+      recallTokens: Math.max(0, Number(limits.recallTokens) || 0),
       relationsEnabled: limits.relationsEnabled === true || limits.relationsEnabled === 'true',
     };
     // 预算分片：唯一事实源，见 src/memory/budgetPlan.js
-    this.plan = budgetPlan.planBudget(this.limits.dialogueBudget, { relations: this.limits.relationsEnabled });
+    this.plan = budgetPlan.planBudget(this.limits.dialogueBudget, { relations: this.limits.relationsEnabled, recallTokens: this.limits.recallTokens });
     this.sessions = new Map();
     this.digest = [];
     this.stats = { messages: 0, replies: 0 };
@@ -348,6 +351,48 @@ class Store {
    * 真实 token 比估算多（scale > 1）就按 D/scale 裁剪，别把 prompt 顶爆；
    * 估算偏保守（scale < 1）则多给一点窗口。不能直接改 this.plan，否则不同模型互相污染。
    */
+  /**
+   * 只读预览：某句话会从旧记录里翻出什么（调试/验收用，不压缩、不写盘）。
+   */
+  recallPreview({ key = '', query = '', now = Date.now(), uid = '', name = '', budgetTokens = 0 } = {}) {
+    const chat = this.chatStore.chats.get(String(key || ''));
+    if (!chat) return null;
+    const at = Number(now) || Date.now();
+    const plan = this.plan || {};
+    const recent = compression.recentForPrompt(chat, {
+      currentSeq: 0,
+      maxTokens: plan.recent || LIMITS.recentMaxTokens,
+      maxCount: plan.recentCount || LIMITS.recentMessages,
+    });
+    const excludeSeqs = new Set(recent.messages.map((m) => Number(m.seq)));
+    const recentUser = chat.messages.filter((m) => m.role === 'user' && m.text).slice(-2).map((m) => m.text);
+    const budget = Math.max(0, Number(budgetTokens) || plan.recall || this.limits.recallTokens || LIMITS.recallTokens);
+    const epId = chat.meta.episode && chat.meta.episode.id ? chat.meta.episode.id : '';
+    const activeTopic = chat.meta.episode ? (chat.meta.episode.activeTopic || '') : '';
+    const recall = recallMod.buildRecallBlock({
+      chat, query, recentTexts: recentUser, excludeSeqs,
+      excludeEpisodeIds: new Set(epId ? [epId] : []), now: at, budgetTokens: budget, activeTopic,
+    });
+    let events = [];
+    try {
+      const card = this.chatStore.getCard(chat, uid) || this.chatStore.ensurePerson(chat, uid || 'anonymous', name || '');
+      events = retrieval.selectEvents(card, {
+        query, recentTexts: recentUser, activeTopic, now: at, uid,
+        topK: (plan.caps && plan.caps.events) || LIMITS.retrievalTopK,
+      }).map((e) => ({ title: e.title, date: e.date, score: e._score, expand: Boolean(e.expand) }));
+    } catch { events = []; }
+    return {
+      key: chat.chatId, query, budgetTokens: budget, planRecall: plan.recall || 0,
+      block: recall.block, tokens: recall.tokens,
+      episodes: recall.episodes, messages: recall.messages,
+      analysis: { force: recall.analysis.force, main: recall.analysis.main, skip: recall.analysis.skip },
+      events,
+      recentCount: recent.messages.length,
+      episodeArchive: (chat.episodes || []).length,
+      elapsedMs: recall.elapsedMs,
+    };
+  }
+
   buildContext({
     key, uid = '', name = '', query = '', now = null, isGroup = false, currentSeq = 0,
     mentionedNames = [], relationsEnabled = undefined, tokenScale = 1,
@@ -392,6 +437,27 @@ class Store {
       uid,
       topK: plan.caps.events,
     });
+    // 长期记忆回忆：更早以前的原文 + episode 档案；只在 recallTokens > 0 时做，预算独立（plan.recall）
+    let recall = { block: '', tokens: 0, episodes: [], messages: [], analysis: { force: false, main: [] }, elapsedMs: 0 };
+    if (plan.recall > 0) {
+      try {
+        const excludeSeqs = new Set(recent.messages.map((m) => Number(m.seq)));
+        if (protectSeq) excludeSeqs.add(Number(protectSeq));
+        const epId = chat.meta.episode && chat.meta.episode.id ? chat.meta.episode.id : '';
+        recall = recallMod.buildRecallBlock({
+          chat,
+          query,
+          recentTexts: recentUser,
+          excludeSeqs,
+          excludeEpisodeIds: new Set(epId ? [epId] : []),
+          now: at,
+          budgetTokens: plan.recall,
+          activeTopic: chat.meta.episode ? (chat.meta.episode.activeTopic || '') : '',
+        });
+      } catch (err) {
+        if (this.logger) this.logger.warn('[memory] 回忆失败：' + describeError(err));
+      }
+    }
     const block = format.buildMemoryBlock({
       card,
       events,
@@ -414,6 +480,16 @@ class Store {
       card,
       events,
       block,
+      recallBlock: recall.block,
+      recallTokens: recall.tokens,
+      recallInfo: {
+        episodes: recall.episodes.length,
+        messages: recall.messages.length,
+        tokens: recall.tokens,
+        force: Boolean(recall.analysis && recall.analysis.force),
+        elapsedMs: recall.elapsedMs,
+      },
+      recall,
       relationsBlock: relationCtx.block,
       relationsTokens: relationCtx.tokens,
       relations: relationCtx.edges,

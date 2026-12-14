@@ -140,7 +140,7 @@ function nearestTier(dialogueBudget) {
  *   mode:'clamped'|'reclaim', shares:object, total:number, ok:boolean, warnings:string[]
  * }}
  */
-function planBudget(dialogueBudget, { relations = false } = {}) {
+function planBudget(dialogueBudget, { relations = false, recallTokens = 0 } = {}) {
   const wantedRaw = Math.round(Number(dialogueBudget));
   const wanted = Number.isFinite(wantedRaw) && wantedRaw > 0 ? wantedRaw : REF;
   const D = clamp(wanted, MIN_DIALOGUE, MAX_DIALOGUE);
@@ -166,6 +166,16 @@ function planBudget(dialogueBudget, { relations = false } = {}) {
     }
   }
 
+  // 长期记忆回忆：从 recent 里划出一块固定预算（不动 memory/summary/reserve 的份额），
+  // 只在不跌破 recent 底线的前提下给；0 = 关闭。默认不传=0，老行为完全不变。
+  let recall = 0;
+  const recallWanted = Math.max(0, Math.round(Number(recallTokens) || 0));
+  if (recallWanted > 0) {
+    const capped = Math.min(recallWanted, LIMITS.recallMaxTokens || 1200);
+    recall = Math.min(capped, Math.max(0, recent - floor));
+    recent -= recall;
+  }
+
   const plan = {
     dialogueBudget: D,
     // 用户实际填的值（可能 > D，用来判断单轮硬上限，不能被夹掉）
@@ -175,6 +185,7 @@ function planBudget(dialogueBudget, { relations = false } = {}) {
     summary: parts.summary || 0,
     reserve: parts.reserve || 0,
     relations: parts.relations || 0,
+    recall,
     recentSoft: Math.round(recent * SOFT_RATIO),
     recentLow: Math.round(recent * SOFT_RATIO),
     compressChunk: Math.round(recent * CHUNK_RATIO),
@@ -188,7 +199,7 @@ function planBudget(dialogueBudget, { relations = false } = {}) {
     shares: { ...SHARES },
     warnings: [],
   };
-  plan.total = plan.recent + plan.memory + plan.summary + plan.reserve + plan.relations;
+  plan.total = plan.recent + plan.memory + plan.summary + plan.reserve + plan.relations + plan.recall;
   plan.ok = plan.total === D;
   if (recent < floor) plan.warnings.push('recent_below_floor');
   if (wanted > MAX_DIALOGUE) plan.warnings.push('budget_above_hard_limit');

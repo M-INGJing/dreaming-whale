@@ -183,6 +183,7 @@ class ChatStore {
       },
       messages: [],
       summary: null,
+      episodes: [],
       people: new Map(),
       fd: null,
       dirtyMeta: false,
@@ -192,6 +193,7 @@ class ChatStore {
     const lastSeq = Number((chat.messages[chat.messages.length - 1] || {}).seq) || 0;
     chat.meta.nextSeq = Math.max(chat.meta.nextSeq, lastSeq + 1);
     chat.summary = normalizeSummary(readJson(path.join(dir, 'summary.json')), chat.chatId);
+    chat.episodes = this._loadEpisodes(chat);
 
     const peopleDir = path.join(dir, 'people');
     let files = [];
@@ -251,6 +253,66 @@ class ChatStore {
     return out;
   }
 
+  /** 长期记忆：episode 摘要档案（episodes.jsonl，只追加；不占 meta，坏行跳过） */
+  _loadEpisodes(chat) {
+    let raw = '';
+    try {
+      raw = fs.readFileSync(path.join(chat.dir, 'episodes.jsonl'), 'utf8');
+    } catch { return []; }
+    const out = [];
+    for (const line of raw.split('\n')) {
+      const text = line.trim();
+      if (!text) continue;
+      try {
+        const e = JSON.parse(text);
+        if (!e || !e.id) continue;
+        out.push({
+          id: String(e.id),
+          date: String(e.date || ''),
+          title: String(e.title || '').slice(0, 60),
+          summary: String(e.summary || '').slice(0, 500),
+          keywords: Array.isArray(e.keywords) ? e.keywords.map(String).slice(0, 16) : [],
+          participants: Array.isArray(e.participants) ? e.participants.map(String) : [],
+          fromSeq: Number(e.fromSeq) || 0,
+          toSeq: Number(e.toSeq) || 0,
+          messageCount: Number(e.messageCount) || 0,
+          at: Number(e.at) || 0,
+        });
+      } catch { /* 跳过坏行 */ }
+    }
+    out.sort((a, b) => (a.at || 0) - (b.at || 0));
+    return out.slice(-500);
+  }
+
+  /** 追加一条 episode 档案（同一 id 覆盖内存里的，文件只追加） */
+  appendEpisode(chat, entry = {}) {
+    try {
+      if (!chat || !entry || !entry.id) return null;
+      const row = {
+        id: String(entry.id),
+        date: String(entry.date || ''),
+        title: String(entry.title || '').slice(0, 60),
+        summary: String(entry.summary || '').slice(0, 500),
+        keywords: Array.isArray(entry.keywords) ? entry.keywords.map(String).slice(0, 16) : [],
+        participants: Array.isArray(entry.participants) ? entry.participants.map(String) : [],
+        fromSeq: Number(entry.fromSeq) || 0,
+        toSeq: Number(entry.toSeq) || 0,
+        messageCount: Number(entry.messageCount) || 0,
+        at: Number(entry.at) || Date.now(),
+      };
+      if (!Array.isArray(chat.episodes)) chat.episodes = [];
+      chat.episodes = chat.episodes.filter((e) => e.id !== row.id);
+      chat.episodes.push(row);
+      if (chat.episodes.length > 500) chat.episodes = chat.episodes.slice(-500);
+      fs.mkdirSync(chat.dir, { recursive: true });
+      fs.appendFileSync(path.join(chat.dir, 'episodes.jsonl'), JSON.stringify(row) + '\n', 'utf8');
+      return row;
+    } catch (err) {
+      if (this.logger) this.logger.warn('写 episode 档案失败：' + (err && err.message));
+      return null;
+    }
+  }
+
   _refreshManifestStats() {
     let messages = 0;
     for (const chat of this.chats.values()) messages += chat.messages.length;
@@ -303,6 +365,7 @@ class ChatStore {
       },
       messages: [],
       summary: normalizeSummary(null, id),
+      episodes: [],
       people: new Map(),
       fd: null,
       dirtyMeta: false,

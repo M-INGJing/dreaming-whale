@@ -384,6 +384,8 @@ const DEFAULT_CONFIG = {
   memory: {
     // 对话预算（不含 system prompt）= memory 900 + summary 900 + recent 3,200 + reserve 500
     dialogueBudget: 5500,
+    // 长期记忆回忆（旧对话原文 + 旧 episode）：从 recent 里划出的 token 数；0 = 关闭
+    recallTokens: 800,
   },
   // 微信桥接：account = 固定用哪个微信号（微信双开时必填）。启动器「微信桥接」页点账号卡会直接写这里，
   // 一般不用手改；留空 = 按「最近活跃」自动选（双开时可能选到大号）。

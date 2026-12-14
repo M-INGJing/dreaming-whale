@@ -1102,6 +1102,10 @@ class Bot {
         tokenScale: trimScale,
       });
       this._memoryErrorLogged = false;
+      if (mem && mem.recallInfo && (mem.recallInfo.episodes || mem.recallInfo.messages)) {
+        this.logger?.info?.('[memory] 回忆命中：episode ' + mem.recallInfo.episodes + ' 条 / 旧消息 ' + mem.recallInfo.messages + ' 条 / '
+          + mem.recallInfo.tokens + ' token / 明确想旧事=' + mem.recallInfo.force + ' / ' + mem.recallInfo.elapsedMs + 'ms');
+      }
     } catch (err) {
       if (this.logger) {
         // 第一次带完整堆栈（能定位到具体模块），之后同一进程内只留一行 code/detail，别每条消息刷一遍
@@ -1294,7 +1298,7 @@ class Bot {
     try {
       recentLife = life.recentBlock(this.config);
     } catch { recentLife = ''; }
-    const memoryBlock = [mem.block, mem.relationsBlock, selfBlock, recentLife, biliBlock].filter(Boolean).join('\n\n');
+    const memoryBlock = [mem.block, mem.recallBlock, mem.relationsBlock, selfBlock, recentLife, biliBlock].filter(Boolean).join('\n\n');
     const turns = this.buildTurns({ ...msg, ts: nowMs }, historyForTurns, memoryBlock, tail);
 
     // 预算：system 只测量，不裁剪；dialogueBudget 默认 5,500，给裁剪窗口用。
@@ -1304,6 +1308,8 @@ class Bot {
       dialogueBudget: this.config && this.config.memory && this.config.memory.dialogueBudget,
       // 关系卡开着就从 recent 里切出 120 token，预算口径和 Store 的分片保持一致
       relations: withRelations,
+      // 长期记忆回忆（旧原文 + 旧 episode）也从 recent 里切一块；与 Store 的 plan 用同一份配置
+      recallTokens: this.config && this.config.memory && this.config.memory.recallTokens,
       turns: turnsToUse,
     });
     try {
@@ -1351,6 +1357,7 @@ class Bot {
       summaryTokens: mem.summaryTokens || 0,
       recentTokens: mem.recentTokens || 0,
       relationsTokens: mem.relationsTokens || 0,
+      recallTokens: mem.recallTokens || 0,
       tokenScale: trimScale,
     };
     promptBudget = this.lastBudget;

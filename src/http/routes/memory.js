@@ -67,6 +67,27 @@ module.exports = function register(router) {
   registerList('/api/memory/groups', 'groups', true);
   registerReset('/api/memory/groups/reset', true);
 
+  // 长期记忆回忆预览（只读）：/api/memory/recall?key=<chatId>&q=<这句话>
+  router.get('/api/memory/recall', (runtime, req, res) => {
+    if (!isLoopbackRequest(req)) return json(res, 403, { ok: false, error: '回忆预览只允许本机访问' });
+    try {
+      const u = new URL(req.url, 'http://127.0.0.1');
+      const key = u.searchParams.get('key') || '';
+      const q = u.searchParams.get('q') || '';
+      if (!key || !q) return json(res, 400, { ok: false, error: '需要 key 和 q' });
+      const out = runtime.store.recallPreview({
+        key, query: q, now: Date.now(),
+        uid: u.searchParams.get('uid') || '',
+        name: u.searchParams.get('name') || '',
+      });
+      if (!out) return json(res, 404, { ok: false, error: '没找到这个对话' });
+      return json(res, 200, { ok: true, ...out });
+    } catch (err) {
+      runtime.logger.warn('回忆预览失败：' + describeError(err));
+      return json(res, 500, { ok: false, error: '预览失败' });
+    }
+  });
+
   router.get('/api/memory/import/status', (runtime, req, res) => {
     if (!isLoopbackRequest(req)) return json(res, 403, { ok: false, error: '旧记忆检测只允许在本机操作' });
     try {

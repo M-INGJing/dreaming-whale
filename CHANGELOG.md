@@ -12,6 +12,17 @@
 - 顺带修 `_handleOnce` 漏定义 `nowMs`（`recordSelfFacts` 每次都被 catch 静默吞掉）。
 - 新增 `tests/search-triggers.test.js`、`tests/search-proactive.test.js`、`tests/search-chat-flow.test.js`，更新 `search-service` / `search-bot` / `search-network` 与 prompt 快照；全量 JS 1679 过 0 失败，Python 297 过。方案与实施记录见 `docs/联网搜索方案.md`。
 
+### 改进 · 长期记忆：旧对话原文 + episode 档案按话题回忆
+
+- 现象：每轮只有「人物卡事件摘要 + 当前摘要 + recent 原文」；旧原文从不被检索，88 个 closed episode 只存了 id、旧摘要被 reset 后不留档；`selectEvents` 把当前问题和最近两条 user 消息平权拼一起算 BM25，问“上次说的狗讲台词”会被刚聊的「今日运势」抢走最高分；`memory-eval` 只覆盖事件卡。
+- 新增 `src/memory/recall.js`：查询分析（明确想旧事 `还记得/上次/之前/当时/来着…` → 放宽；寒暄/情绪直接跳过；先剔提示词与停用短语再切词，强词必须命中，避免“生日”误配“今日运势”）；旧原文 BM25（30 天半衰期 + 重要度 + 邻居上下文；排除 recent 窗口、媒体描述、助手短应答）；episode 摘要检索（老数据从事件 id `evt_ep_*` 反推并合并同 episode 多事件）。
+- `episode.closeEpisode` 另存 `episodes.jsonl` 档案（title/summary/keywords/participants/fromSeq/toSeq/messageCount）；`ChatStore` 启动加载；`chatStore.appendEpisode`；备份自动收录。
+- `retrieval.selectEvents` 加权：当前句 2.0、当前话题 1.4、最近两条 0.55（`bm25Weighted`），老事件不再被最近闲聊压住；`memory-eval` recall@5 不变。
+- 预算：`memory.recallTokens`（默认 800，0=关闭；上限 1200）从 recent 划出独立 `recall` 分片，不破 recent 底线、不挪 memory/summary/reserve；`planBudget(D)` 不传时 recall=0、老行为不变；`buildContext` 产出 `recallBlock/recallTokens/recallInfo`；拼在记忆块之后、关系块之前，结尾声明“对不上别硬提、别说系统记录”。
+- 观测：命中日志 `[memory] 回忆命中…`；只读预览 `GET /api/memory/recall?key=&q=`、`Store.recallPreview()`。
+- 实测：真实记忆副本（691 条/88 episode）里“橘猫/狗讲台词/工作/喜欢吃什么/抽运势签”都能翻到对应 episode + 原话；没聊过的“生日”、寒暄“今天好累”返回空；原文回忆评估 recall@3 = 10/10。
+- 新增 `tests/memory-longterm.test.js`（10 项）；全量 JS 1689 过 0 失败，Python 297 过。方案与记录见 `docs/长期记忆优化方案.md`。
+
 ## 4.0.8
 
 ### 改进 · 人格一致性：她前后是同一个人（P0）

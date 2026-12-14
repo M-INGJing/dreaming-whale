@@ -48,8 +48,8 @@ function eventDoc(event) {
   ].filter(Boolean).join(' ');
 }
 
-/** BM25 over events */
-function bm25(events, queryTokens) {
+/** BM25 over events；queryTokens 可带权重（Map<token, weight>），逐词加权 */
+function bm25Weighted(events, weights) {
   const docs = events.map((e) => tokens(eventDoc(e)));
   const n = docs.length;
   const avgLen = docs.reduce((sum, d) => sum + d.length, 0) / Math.max(1, n);
@@ -59,18 +59,26 @@ function bm25(events, queryTokens) {
   }
   const k1 = 1.5;
   const b = 0.75;
+  const entries = weights instanceof Map ? [...weights.entries()] : (weights || []).map((t) => [t, 1]);
   return docs.map((doc) => {
     const tf = new Map();
     for (const t of doc) tf.set(t, (tf.get(t) || 0) + 1);
     let score = 0;
-    for (const q of queryTokens) {
+    for (const [q, w] of entries) {
       const f = tf.get(q);
       if (!f) continue;
       const idf = Math.log(1 + (n - (df.get(q) || 0) + 0.5) / ((df.get(q) || 0) + 0.5));
-      score += idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (doc.length / Math.max(1, avgLen)))));
+      score += Number(w || 1) * idf * ((f * (k1 + 1)) / (f + k1 * (1 - b + b * (doc.length / Math.max(1, avgLen)))));
     }
     return score;
   });
+}
+
+/** BM25 over events（兼容旧调用：等权重） */
+function bm25(events, queryTokens) {
+  const weights = new Map();
+  for (const t of queryTokens || []) if (!weights.has(t)) weights.set(t, 1);
+  return bm25Weighted(events, weights);
 }
 
 function recencyScore(date, now, halfLifeDays) {
@@ -88,9 +96,15 @@ function recencyScore(date, now, halfLifeDays) {
 function selectEvents(card, { query = '', recentTexts = [], activeTopic = '', now = Date.now(), topK = LIMITS.retrievalTopK, uid = '' } = {}) {
   const events = personCard.activeEvents(card);
   if (!events.length) return [];
-  const queryText = [query, ...(recentTexts || []).slice(-2), activeTopic].filter(Boolean).join(' ');
-  const qt = tokens(queryText);
-  const bm = bm25(events, qt);
+  // 当前这句话（+ 当前话题）权重最高；最近两条只做轻微消歧。
+  // 以前把 query 和最近两条平权拼在一起，问「上次说的狗讲台词」会被刚聊的「今日运势」抢走 BM25 最高分。
+  const mainTokens = tokens([query, activeTopic].filter(Boolean).join(' '));
+  const ctxTokens = tokens((recentTexts || []).slice(-2).join(' '));
+  const weights = new Map();
+  for (const t of mainTokens) weights.set(t, Math.max(weights.get(t) || 0, 2.0));
+  for (const t of ctxTokens) if (!weights.has(t)) weights.set(t, 0.55);
+  const qt = [...weights.keys()];
+  const bm = qt.length ? bm25Weighted(events, weights) : events.map(() => 0);
   const maxBm = Math.max(...bm, 0.0001);
   const scored = [];
   for (let i = 0; i < events.length; i += 1) {
@@ -147,4 +161,4 @@ function topicOverlap(text, recentTexts) {
   return overlap(text, recent);
 }
 
-module.exports = { tokens, overlap, bm25, selectEvents, topicOverlap, recencyScore };
+module.exports = { tokens, overlap, bm25, bm25Weighted, selectEvents, topicOverlap, recencyScore };
