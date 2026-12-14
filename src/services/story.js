@@ -662,6 +662,7 @@ function advance(config, no, step, opts = {}) {
   if (opts.drafts && typeof opts.drafts === 'object') {
     ep.drafts = { ...(ep.drafts || {}), ...opts.drafts };
   }
+  if (opts.resetDrafts) ep.drafts = {};
   if (opts.blocked !== undefined) {
     ep.blocked = String(opts.blocked || '');
     if (ep.blocked && !opts.mood) ep.mood = '有点烦';
@@ -699,6 +700,7 @@ function advance(config, no, step, opts = {}) {
   const saved = saveEpisode(config, ep);
   try {
     const life = require('./life');
+    if (opts.noEvent) return saved;
     const d = opts.drafts || {};
     if (stage === 'outline') {
       life.recordEvent(config, `第${ep.no}集大纲定了：${ep.title}`, new Date(), 'story');
@@ -819,6 +821,165 @@ async function startEpisode(runtime) {
   });
 }
 
+/**
+ * 聊天里提到剧/第N集时，给她看的详细剧情（大纲 + 分镜台词摘要）。
+ * 只在聊天涉及剧情时注入，避免每轮都占预算。
+ */
+function chatBlock(config, opts = {}) {
+  const ep = latestEpisode(config);
+  if (!ep) return '';
+  const lines = [`【这周剧·详细剧情】第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》`];
+  if (ep.theme) lines.push('主题：' + ep.theme);
+  if (ep.logline) lines.push('一句话：' + ep.logline);
+  const outline = Array.isArray(ep.outline) ? ep.outline : [];
+  if (outline.length) {
+    lines.push('大纲：');
+    outline.forEach((o, i) => lines.push(`${i + 1}. ${String(o).slice(0, 150)}`));
+  }
+  const scenes = Array.isArray(ep.scenes) ? ep.scenes : [];
+  if (scenes.length) {
+    lines.push(`分镜（${scenes.length} 场）：`);
+    scenes.slice(0, 6).forEach((sc, i) => {
+      const beat = String(sc.beat || '').slice(0, 80);
+      const dialog = String(sc.dialog || '').replace(/\n/g, ' / ').slice(0, 70);
+      lines.push(`- 镜${sc.no || i + 1}：${beat}${dialog ? '｜台词：' + dialog : ''}`);
+    });
+  }
+  const drafts = draftSummary(ep);
+  if (drafts.length) lines.push('已有稿件：' + drafts.join('、'));
+  lines.push('（以上是你能讲出来的剧情细节；对方问起就按这个讲，别只说标题。对方要求改剧情时，你已经改了的话就按新版讲。）');
+  return lines.join('\n');
+}
+
+/** 判断聊天是不是在让她写/改/继续写故事。 */
+function detectChatIntent(text) {
+  const t = String(text || '').trim();
+  if (!t) return null;
+  const epMatch = t.match(/第\s*(\d+)\s*集/);
+  const targetNo = epMatch ? Number(epMatch[1]) : 0;
+  const storyWord = /(剧情|大纲|分镜|脚本|故事|第\s*\d+\s*集|这一集|这集|下一集|下集|主角|阿鲸|人物|角色|结尾|结局|桥段|台词)/.test(t);
+  // 1) 改剧情
+  if (storyWord && /(改|换|调整|删|去掉|重写|反过来|不要|别让|加个|加一个|加段)/.test(t)) {
+    if (!/^(怎么|为什么|啥|什么|哪)/.test(t)) return { kind: 'revise', targetNo, raw: t };
+  }
+  if (storyWord && /(结局|结尾|开头|剧情|大纲|分镜|人设|角色|桥段|台词).{0,14}(改成|换成|改一下|改改|改得|调整成)|把.{1,24}(改成|换成)|加个?(角色|人物|桥段|反转|梗|情节)/.test(t)) {
+    return { kind: 'revise', targetNo, raw: t };
+  }
+  // 2) 继续写 / 写某一阶段
+  const stageMap = [
+    [/(分镜|storyboard)/i, 'storyboard'],
+    [/(画面|素材|生成)/, 'generate'],
+    [/(配音|台词稿|voice)/i, 'voice'],
+    [/(精剪|剪辑|字幕|edit)/i, 'edit'],
+    [/(发布|存档)/, 'publish'],
+    [/(复盘|总结)/, 'review'],
+  ];
+  if (/(继续写|接着写|往下写|推进|写下去|继续做|把.{0,8}写完|继续写下去)/.test(t)) {
+    let stage = null;
+    for (const [re, st] of stageMap) { if (re.test(t)) { stage = st; break; } }
+    return { kind: 'continue', stage, targetNo, raw: t };
+  }
+  const stageHit = stageMap.find(([re]) => re.test(t));
+  if (stageHit && /(写|做|弄|出|来|开始|帮我|给我)/.test(t)) {
+    return { kind: 'continue', stage: stageHit[1], targetNo, raw: t };
+  }
+  // 3) 写一集 / 下一集
+  if (/(写|开|来|构思|整|创作).{0,8}(一集|新一集|新集|个故事|一集故事)|写下一集|开新集|新的?一集|下一集(写|讲|是)?(什么|啥)?/.test(t)) {
+    return { kind: 'write', targetNo, raw: t };
+  }
+  if (/(写|编).{0,6}第\s*\d+\s*集/.test(t)) return { kind: 'write', targetNo, raw: t };
+  return null;
+}
+
+/** 按聊天要求改写当前集剧情（整段替换大纲/分镜，清掉旧稿件等重写）。 */
+async function revise(runtime, instruction) {
+  const config = runtime.config;
+  const ep = latestEpisode(config);
+  if (!ep) return { ok: false, reason: 'no_episode' };
+  const system = [
+    '你是《AI打工实录》的编剧，只输出 JSON。',
+    '对方在聊天里对当前这一集提出了修改要求；在保持轻喜剧/治愈基调、人物设定和已有笑点的前提下，按对方要求改剧情。',
+    '要求',
+    toneText(),
+    '- 输出完整的新版：outline（5~7 幕，每幕 100~160 字）、scenes（6~10 场，含 beat/shot/dialog/mood，dialog 用字符串）、title/logline/theme（若改动涉及才改，否则保持原样）。',
+    '- 改完要能直接替换原剧情，不是只写 diff；保持和前面集的伏笔连贯。',
+    '- changeNote：一句话说明你改了什么（20~40 字）。',
+    '只输出 JSON：{"title":"...","logline":"...","theme":"...","outline":[...],"scenes":[...],"changeNote":"..."}',
+  ].join('\n');
+  const user = `【当前集】\n${JSON.stringify({ no: ep.no, title: ep.title, theme: ep.theme, logline: ep.logline, outline: ep.outline, scenes: ep.scenes }, null, 2)}\n\n【对方的修改要求】\n${String(instruction || '').slice(0, 400)}`;
+  let parsed = null;
+  try {
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 3200 });
+    parsed = parseModelJson(raw);
+  } catch { parsed = null; }
+  if (!parsed || (!Array.isArray(parsed.outline) && !Array.isArray(parsed.scenes))) {
+    return { ok: false, reason: 'model_failed' };
+  }
+  const outline = Array.isArray(parsed.outline) ? normalizeOutline(parsed.outline) : ep.outline;
+  const scenes = Array.isArray(parsed.scenes) ? normalizeScenes(parsed.scenes) : ep.scenes;
+  const updated = advance(config, ep.no, ep.stage, {
+    title: parsed.title || ep.title,
+    logline: parsed.logline || ep.logline,
+    theme: parsed.theme || ep.theme,
+    outline, scenes,
+    resetDrafts: true,
+    noEvent: true,
+  });
+  const changeNote = String(parsed.changeNote || '').trim() || '大纲和分镜已按你的要求更新';
+  try {
+    const life = require('./life');
+    life.recordEvent(config, `第${ep.no}集剧情改了：${changeNote.slice(0, 50)}`, new Date(), 'story');
+  } catch { /* 忽略 */ }
+  return { ok: true, episode: updated, changeNote, outlineCount: outline.length };
+}
+
+/** 立刻往下写一段（可选指定阶段）：分镜 → 画面 → 配音 → 精剪 → 发布 → 复盘。 */
+async function writeNext(runtime, targetStage = null) {
+  const config = runtime.config;
+  let ep = latestEpisode(config);
+  if (!ep || ep.stage === 'review' || ep.status === 'done') {
+    ep = await startEpisode(runtime);
+    return { ok: true, episode: ep, label: STAGE_NAMES[ep.stage] || ep.stage, wrote: '大纲+分镜初稿' };
+  }
+  let target = targetStage && STAGES.includes(targetStage) ? targetStage : null;
+  if (!target) {
+    target = STAGES[Math.min(STAGES.length - 1, STAGES.indexOf(ep.stage) + 1)] || 'review';
+  }
+  if (STAGES.indexOf(target) <= STAGES.indexOf(ep.stage)) {
+    target = STAGES[Math.min(STAGES.length - 1, STAGES.indexOf(ep.stage) + 1)] || 'review';
+  }
+  const wrote = [];
+  let guard = 0;
+  while (guard < STAGES.length && STAGES.indexOf(ep.stage) < STAGES.indexOf(target)) {
+    guard += 1;
+    const next = STAGES[STAGES.indexOf(ep.stage) + 1];
+    const drafts = await draftFor(runtime, ep, next);
+    ep = advance(config, ep.no, next, { drafts });
+    wrote.push(STAGE_NAMES[next] || next);
+  }
+  if (DRAFT_STAGE_MAP[ep.stage] && !hasDraft(ep, ep.stage)) {
+    const drafts = await draftFor(runtime, ep, ep.stage);
+    if (Object.keys(drafts).length) {
+      ep = advance(config, ep.no, ep.stage, { drafts });
+      wrote.push(STAGE_NAMES[ep.stage] || ep.stage);
+    }
+  }
+  return { ok: true, episode: ep, label: STAGE_NAMES[ep.stage] || ep.stage, wrote: wrote.join('+') };
+}
+
+/** 聊天说「写一集/下一集」：当前集没做完就接着写；做完了才开新集。 */
+async function writeNewOrNext(runtime, targetNo = 0) {
+  const config = runtime.config;
+  const latest = latestEpisode(config);
+  const active = latest && latest.stage !== 'review' && latest.status !== 'done';
+  if (active && (!targetNo || targetNo <= latest.no)) {
+    const out = await writeNext(runtime);
+    return { ok: true, continued: true, episode: out.episode, label: out.label, wrote: out.wrote };
+  }
+  const ep = await startEpisode(runtime);
+  return { ok: true, continued: false, episode: ep, outlineCount: (ep.outline || []).length };
+}
+
 module.exports = {
   STAGES,
   STAGE_NAMES,
@@ -853,6 +1014,11 @@ module.exports = {
   hasDraft,
   normalizeOutline,
   normalizeScenes,
+  chatBlock,
+  detectChatIntent,
+  revise,
+  writeNext,
+  writeNewOrNext,
   advance,
   nextStage,
   tick,

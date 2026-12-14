@@ -83,6 +83,7 @@ function detectLongChat(config, text, history, nowMs = Date.now()) {
 const persona = require('../persona');
 const life = require('../services/life');
 const knownFacts = require('../services/knownFacts');
+const story = require('../services/story');
 const selfFacts = require('../services/selfFacts');
 const features = require('../infra/features');
 const { matchMaster, isVerifiedOwner } = require('../core/master');
@@ -581,8 +582,40 @@ class Bot {
   /**
    * 判断并准备好这次回复（不调用模型）。返回 decision。
    */
-  async decide(rawMsg) {
-    const decision = await this._decide(rawMsg);
+  /** 聊天里让她写/改/继续写故事：先干活，再把结果交给回复生成。 */
+  async handleStoryRequest(rawMsg) {
+    try {
+      if (!(this.config.story && this.config.story.enabled !== false)) return '';
+      if (!rawMsg || rawMsg.chatType === 'group') return '';
+      const text = String(rawMsg.text || '').trim();
+      const intent = story.detectChatIntent(text);
+      if (!intent) return '';
+      const runtime = { config: this.config, llm: this.llm, logger: this.logger };
+      if (intent.kind === 'revise') {
+        const out = await story.revise(runtime, text);
+        if (!out.ok) return '';
+        return `已按你的要求改了第${out.episode.no}集剧情：${out.changeNote}（新大纲 ${out.outlineCount} 幕）`;
+      }
+      if (intent.kind === 'write') {
+        const out = await story.writeNewOrNext(runtime, intent.targetNo || 0);
+        if (!out.ok) return '';
+        if (out.continued) return `第${out.episode.no}集还没做完，我先接着写了：${out.wrote || out.label}`;
+        return `新一集开写了：《${out.episode.title}》（${out.outlineCount || 0} 幕大纲）`;
+      }
+      if (intent.kind === 'continue') {
+        const out = await story.writeNext(runtime, intent.stage || null);
+        if (!out.ok) return '';
+        return `第${out.episode.no}集已推进到${out.label}${out.wrote ? '，新写了：' + out.wrote : ''}`;
+      }
+      return '';
+    } catch (err) {
+      this.logger?.warn?.('[story] 剧情操作失败：' + describeError(err));
+      return '';
+    }
+  }
+
+  async decide(rawMsg, opts = {}) {
+    const decision = await this._decide(rawMsg, opts);
     // 判定链：为什么回 / 为什么不回。只记原因、长度和状态，正文交给 trace 的短期原文副本
     // （默认不进导出包）。追踪本身出错也绝不能影响回消息。
     try {
@@ -599,7 +632,7 @@ class Bot {
     return decision;
   }
 
-  async _decide(rawMsg) {
+  async _decide(rawMsg, opts = {}) {
     const msg = this.normalize(rawMsg);
     // normalize() 只保留固定字段，桥接状态（gateway 挂在消息上的 {online,uia,ffmpeg}）会丢；
     // 这里补回来，供本轮状态里那句「桥接在线 / 离线」用。
@@ -618,6 +651,13 @@ class Bot {
     const rawText = String(msg.text || '').replace(/^[A-Za-z0-9_\-]{4,}:\s+/, '');
     const clean = persona.cleanIncomingForPersona(rawText, this.config);
     msg.cleanText = clean.text;
+    // 聊天提到剧情/她在写的剧时，注入详细剧情；刚做完写/改操作也走这里
+    const storyNote = String((opts && opts.storyNote) || '');
+    const storyMention = /(剧|第\s*\d+\s*集|大纲|剧情|故事|分镜|脚本|角色|结局|下一集|下集|阿鲸|人设|桥段)/.test(String(clean.text || ''));
+    let storyDetail = '';
+    if (storyNote || storyMention) {
+      try { storyDetail = story.chatBlock(this.config, { full: true }); } catch { storyDetail = ''; }
+    }
     let atMe = msg.atMe || clean.atMe;
     const isGroup = msg.chatType === 'group';
     // 群里：@ 名单 + 文本里出现的别名；私聊：只认桥接明确给的提及名单（不做别名猜测）。
@@ -1200,10 +1240,18 @@ class Bot {
     if (lifeBlock.includes('卡在')) {
       moodHint += '（这周剧正卡着：对方问起就说一句卡在哪、有点烦，语气真实，但别丧，也别主动汇报。）';
     }
+    let storyHint = '';
+    if (storyNote) {
+      storyHint = `（你刚完成了一次剧情操作：${storyNote}；回复时自然告诉对方结果，可以引用下面的详细剧情，别说做不到。）`;
+    } else if (storyDetail && storyMention) {
+      storyHint = '（对方提到了你在做的剧：按下面【详细剧情】里的具体内容回答，别只说标题；对方要改剧情就如实说改了什么/还没改。）';
+    }
     const tail = [
       promptParts.tail,
       lifeBlock,
       moodHint,
+      storyDetail,
+      storyHint,
       capabilities.block(this.config),
       capabilities.commandAbilities(this.config),
       capabilities.recentBlock(this.config, now),
@@ -2151,8 +2199,15 @@ class Bot {
   /** handle 的实际处理体，由 handle() 按会话串行调用（不同会话仍然并发） */
   async _handleOnce(rawMsg, { signal, localWechat } = {}) {
     let decision;
+    // 先处理「写/改/继续写故事」的聊天请求（改完再生成回复）
+    let storyNote = '';
     try {
-      decision = await this.decide(rawMsg);
+      storyNote = await this.handleStoryRequest(rawMsg);
+    } catch (err) {
+      this.logger?.warn?.('[story] 聊天触发写故事失败：' + describeError(err));
+    }
+    try {
+      decision = await this.decide(rawMsg, { storyNote });
     } catch (err) {
       // 结构证据 + 堆栈：光看 stack 只能知道哪一行，不知道是配额、磁盘还是网络
       this.logger && this.logger.error('处理消息出错：' + describeError(err) + '\n' + ((err && err.stack) || ''));
