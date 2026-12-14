@@ -2409,7 +2409,8 @@ class Bot {
       const plan = decision.msg && decision.msg.searchPlan;
       if (plan) {
         searchStats.noteCitation({ dataDir: this._dataDir(), now: new Date(nowMs), need: searchNeeded, cited: searchCited, query: plan.need ? (plan.query || '') : '' });
-        if (searchNeeded && searchCited && plan.query
+        // 时效很紧（今天/最新/价格）的回答不沉淀：下次必须现查，存了也用不上
+        if (searchNeeded && searchCited && plan.query && plan.fresh !== 'strict'
           && !/(查不到|没查到|没搜到|没找到|搜不到|不确定|没有最新|暂无|未能确认|无法确认)/.test(finalText)) {
           searchFacts.remember(this._dataDir(), { query: plan.query, text: finalText, at: new Date(nowMs) });
         }
