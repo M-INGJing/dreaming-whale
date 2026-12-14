@@ -163,6 +163,17 @@ const FIELDS = {
   // 语义路由（每句话先问一次模型「要不要联网」）：不配时只在像问句/命中事实词时才问；
   // true 则每句都问（更准，每句多 ~2 秒）；false 则完全按关键词。
   'websearch.semanticRoute': { type: 'bool' },
+  // 主动联网：proactive=false 只保留「明确要求查 + 天气/热搜」；searchRatio 控制灰区多积极
+  'websearch.proactive': { type: 'bool' },
+  'websearch.searchRatio': { type: 'enum', values: ['conservative', 'balanced', 'high'] },
+  'websearch.routerCacheMinutes': { type: 'int', min: 0, max: 240 },
+  'websearch.dailyLimit': { type: 'int', min: 0, max: 5000 },
+  'websearch.perChatCooldownSec': { type: 'int', min: 0, max: 600 },
+  'websearch.queryMaxChars': { type: 'int', min: 10, max: 200 },
+  'websearch.strictDays': { type: 'int', min: 1, max: 30 },
+  'websearch.normalDays': { type: 'int', min: 1, max: 365 },
+  'websearch.requireCitation': { type: 'bool' },
+  'websearch.factTtlMinutes': { type: 'int', min: 0, max: 1440 },
   // 环境块（提示词里的 <env>）：地点只到区，时区留空就用系统自己的。
   // 太长的地址一定是把门牌粘进来了，直接拒掉，别等到拼提示词时才截断。
   'env.location': { type: 'string', maxLen: 40 },

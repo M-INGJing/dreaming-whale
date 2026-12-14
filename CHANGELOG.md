@@ -1,5 +1,17 @@
 # 更新记录
 
+## 未发布
+
+### 改进 · 联网搜索：主动判断该不该搜，搜完带出处，成本看得见（单腿：只用官方托管）
+
+- 现象：通用搜索全靠模型自觉调用 `deepseek_web_search`，路由判了 `need=true` 的 query 却被丢弃；没有“这条该搜”的指令，也没有引用/时间约束；`websearch.enabled=false` 关不掉 native 工具；没有上限、缓存、冷却，搜没搜、花了多少钱都不可见。
+- 现在：**三层分流**（`src/core/search/triggers.js`）——明确要求查、天气/热搜、时效/易变话题的事实询问 → 必搜（不花路由）；闲聊/情绪/私人/观点/创作/本地时间 → 不搜；灰区才走 LLM 路由（结果缓存 30 分钟）。`searchRatio` 可调保守/均衡/积极（当前 `high`）。
+- 必搜/路由判 need 的通用搜索 → 返回 `planned` 计划，提示词注入【本轮需要联网核验】（主题、新鲜度、来源与时间要求、查不到直说），回答自然带出处、不说“根据搜索结果”；没带出处会补写一次；明确不搜的题注入“这题不用联网”，防止假装查过。
+- 成本与可控：每日软上限 200（必搜可越过）、同会话同话题冷却 30s、天气 10min / 热榜 5min / 路由 30min 缓存、带出处的回答沉淀为事实同话题复用（`data/search-facts.json`，`strict` 不复用）；统计落盘 `data/search-stats.json`，`GET /api/search/stats` 可查；`enabled=false` 同时关掉工具声明与专用源，并如实提示未联网；工具不可用（如换非 flash 模型）也如实降级。
+- 隐私：query 去 @、电话、身份证、链接、请求动词，限 60 字；私事/情绪类不搜。
+- 顺带修 `_handleOnce` 漏定义 `nowMs`（`recordSelfFacts` 每次都被 catch 静默吞掉）。
+- 新增 `tests/search-triggers.test.js`、`tests/search-proactive.test.js`、`tests/search-chat-flow.test.js`，更新 `search-service` / `search-bot` / `search-network` 与 prompt 快照；全量 JS 1679 过 0 失败，Python 297 过。方案与实施记录见 `docs/联网搜索方案.md`。
+
 ## 4.0.8
 
 ### 改进 · 人格一致性：她前后是同一个人（P0）

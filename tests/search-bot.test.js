@@ -23,6 +23,7 @@ function fixture(t, { answer = '{"need":false}', enabled = true, timeoutMs = 100
   config.websearch = { ...config.websearch, enabled, timeoutMs, city, semanticRoute };
   config.links.enabled = false;
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'whale-search-'));
+  config.paths = { ...(config.paths || {}), dataDir: path.join(dir, 'data') };
   const store = new Store({ file: path.join(dir, 'store.json'), limits: config.memory });
   t.after(() => { store.close(); fs.rmSync(dir, { recursive: true, force: true }); });
   const routed = [];
@@ -44,23 +45,29 @@ function fixture(t, { answer = '{"need":false}', enabled = true, timeoutMs = 100
   return { bot, store, calls, routed, msg };
 }
 
-test('闲聊不调路由（省掉每句 2 秒），问句才调', async (t) => {
+test('闲聊不调路由；必搜直接规则命中；只有灰区问句才调路由', async (t) => {
   const f = fixture(t);
   delete f.bot.config.websearch.semanticRoute;   // 不配 = 按本地闸门判断
   await f.bot.decide(f.msg('hello'));
   await f.bot.decide(f.msg('我要去上课了'));
   assert.equal(f.routed.length, 0, '纯闲聊不该触发语义路由');
-  await f.bot.decide(f.msg('这个多少钱'));
-  assert.equal(f.routed.length, 1, '问价格的问句要触发路由');
+  await f.bot.decide(f.msg('我在写一集新故事'));
+  assert.equal(f.routed.length, 0, '创作类不搜');
+  const price = await f.bot.decide(f.msg('这个多少钱'));
+  assert.equal(f.routed.length, 0, '问价格是必搜，不必再花一次路由');
+  assert.equal(price.msg.searchPlan.need, true);
+  assert.equal(price.msg.searchPlan.source, 'rule');
+  await f.bot.decide(f.msg('这个靠谱吗？'));
+  assert.equal(f.routed.length, 1, '灰区问句才调路由');
 });
 
 test('router receives previous conversation under the actual session key', async (t) => {
   const f = fixture(t);
-  await f.bot.decide(f.msg('刚才说的是 MacBook Pro M4'));
-  await f.bot.decide(f.msg('这个多少钱'));
+  await f.bot.decide(f.msg('MacBook Pro M4 和 M5 哪个更值得买'));
+  await f.bot.decide(f.msg('那它靠谱吗？'));
   assert.equal(f.routed.length, 2);
   assert.match(f.routed[1].turns[0].content, /最近的对话：[\s\S]*MacBook Pro M4/);
-  assert.match(f.routed[1].turns[0].content, /这句话：这个多少钱/);
+  assert.match(f.routed[1].turns[0].content, /这句话：那它靠谱吗/);
 });
 
 test('specific Bilibili question is handed to native search, not forced to a hot list', async (t) => {
@@ -128,12 +135,17 @@ test('malformed need falls back to rules, and the topic goes to native search', 
 
 test('explicit no-search and disabled networking perform no fetch', async (t) => {
   const f = fixture(t);
-  await f.bot.decide(f.msg('你觉得今天的新闻好看吗'));
+  const opinion = await f.bot.decide(f.msg('你觉得今天的新闻好看吗'));
   assert.equal(f.calls.length, 0);
+  assert.equal(f.routed.length, 0, '观点题不上路由');
+  assert.equal(opinion.msg.searchPlan.need, false);
+  assert.equal(opinion.msg.searchPlan.decision, 'never');
   f.bot.config.websearch.enabled = false;
-  await f.bot.decide(f.msg('查一下显卡行情'));
-  assert.equal(f.routed.length, 1);
+  const off = await f.bot.decide(f.msg('查一下显卡行情'));
   assert.equal(f.calls.length, 0);
+  assert.equal(f.routed.length, 0, '联网关了也不花路由');
+  assert.equal(off.msg.searchPlan.need, false);
+  assert.equal(off.msg.searchPlan.reason, 'disabled');
 });
 
 test('query names are preserved by the router and handed to native search', async (t) => {
@@ -143,13 +155,21 @@ test('query names are preserved by the router and handed to native search', asyn
   assert.equal(decision.msg.webSearchReason, 'native_search');
 });
 
-test('native search handoff is not forged as a failed self-built query', async (t) => {
+test('native search handoff is a explicit plan, not a forged failed query', async (t) => {
   const f = fixture(t, { answer: '{"need":true,"query":"显卡行情"}' });
   const decision = await f.bot.decide(f.msg('查一下显卡行情'));
   assert.equal(decision.msg.webText, '');
-  assert.equal(decision.msg.webSearchStatus, '');
   assert.equal(decision.msg.webSearchReason, 'native_search');
+  assert.equal(decision.msg.webSearchStatus, 'planned');
+  const plan = decision.msg.searchPlan;
+  assert.equal(plan.need, true);
+  assert.equal(plan.kind, 'web');
+  assert.equal(plan.query, '显卡行情');
+  assert.equal(plan.native, true);
   const seen = promptOf(decision);
+  assert.match(seen, /本轮需要联网核验/);
+  assert.match(seen, /显卡行情/);
+  assert.match(seen, /自然带来源和时间/);
   assert.doesNotMatch(seen, /【刚联网搜到的资料】/);
   assert.doesNotMatch(seen, /本次查询失败或无有效资料/);
 });

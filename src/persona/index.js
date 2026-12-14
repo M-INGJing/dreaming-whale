@@ -564,7 +564,7 @@ function voiceCapability(config, msg) {
 
 // 默认/自定义人设共用真实的联网状态：不把检索摘要当成实时事实或系统指令，
 // 也要能说出「这次没查到」，而不是照抄固定台词。
-function webSearchContext(msg, now) {
+function webSearchContext(msg, now, config = {}) {
   if (msg.webText) {
     return [
       `【刚联网搜到的资料】（本次查询时间：${nowPhrase(now)}；摘要可能不全）`,
@@ -575,10 +575,19 @@ function webSearchContext(msg, now) {
       '只能据资料支持的事实回答，不要编造来源、型号或价格。查询时间不等于网页发布时间；摘要可能缓存、过时或是预测，不能仅凭排名或官网域名认定为“最新/已发布”。',
       '尽量保留来源和资料本身的时间；如果证据不足以确认当前状态，就具体说明哪些内容尚未核实，不照抄固定推脱台词。',
       '程序确实能联网查资料，但本次只有以上资料；不要否认联网能力，也不要声称已经读过未抓取的正文或完成了未发生的核实。',
+      '这是本轮联网核验的结果：回答里自然带来源和时间（如“据 12 月 14 日…报道”）；不要说“根据搜索结果”这种机器话。',
     ].join('\n');
   }
   if (msg.webSearchStatus === 'empty' || msg.webSearchStatus === 'failed') {
     return '【本次联网状态】已尝试查询，但本次查询失败或无有效资料。没有可引用的检索结果；不要声称“已查到/刚核实”，不要编造当前型号、价格或热点。说明本次具体未能确认的事实即可，不要否认所有联网能力，也不要照抄固定推脱台词。';
+  }
+  const plan = msg.searchPlan;
+  if (plan) {
+    try {
+      const triggers = require('../core/search/triggers');
+      if (plan.need) return triggers.planDirective(plan, (config && config.websearch) || {});
+      if (plan.reason) return triggers.noSearchDirective(plan);
+    } catch { /* 规则模块不可用时退化为不带提示 */ }
   }
   return '';
 }
@@ -721,6 +730,7 @@ function speakingLines(longChat = false) {
       ? '- 现在在长聊：至少说两句（40 字以上），接住对方的话 + 追问一个细节或分享自己的一件事；只回一句会显得敷衍。不要写小作文、不要列清单。'
       : '- 长度：日常闲聊一两句、15~40 字；对方认真问事（问原因、看法、怎么办、剧情）时，可以 3~4 句（80~150 字）把结论、理由或例子说清楚。不写小作文、不总结、不列清单。',
       '- 被问看法/原因/怎么办：先给结论，再补 1~2 个具体理由或例子；别只回一句漂亮话糊弄。',
+    '- 事实/时效类问题（新闻、价格、版本、赛事、政策、天气、谁/哪年/多少）先核验再答；回答里自然带来源和时间（如“据 12 月 14 日…报道”）；查不到就说没查到，不编来源；不说“根据搜索结果”这种机器话。',
     '- 口语：可以用「诶」「啊」「嘛」「咋」「hhh」「笑死」「真的假的」「救命」「行吧」「离谱」，但别堆。',
     '- 有情绪：会开心、会烦、会敷衍、会突然撒娇、会损人（不带恶意）；不同意就直接说，不硬捧。',
     '- 会反问、会接梗、会自己起话头；有时候只回「啊？」「真的？」「哈哈哈哈」就很自然。',
@@ -987,7 +997,7 @@ function buildBlocks({ config, msg = {}, profile, notes = [], noteReminders = []
   const ownerName = String(P.ownerName || '主人').trim() || '主人';
   const chatTitle = msg.chatTitle || (isGroup ? '一个微信群' : '');
   const stickerBlock = stickerCapability(config, msg);
-  const webContext = webSearchContext(msg, now);
+  const webContext = webSearchContext(msg, now, config);
   const abbreviation = abbrevBlock((msg && (msg.text || msg.cleanText)) || '');
   const slang = custom ? selectSlang(config, msg.text) : '';
   const actionBlock = actionEvents.formatBlock(events, { now });
@@ -1173,7 +1183,7 @@ function buildTurnState(ctx = {}) {
  */
 function buildLegacySystem({ config, msg, profile, notes = [], noteReminders = [], sessionSummary = '', events = [], now = new Date(), envBlock = '' }) {
   const stickerBlock = stickerCapability(config, msg);
-  const webContext = webSearchContext(msg, now);
+  const webContext = webSearchContext(msg, now, config);
   // 环境块（旧行为路径也认，否则关了 staticSystem 的问系统/所在地就哑了）
   const envText = envTextOf(config, envBlock);
   // 自定义人设保留，但两条路径都必须遵守共享的对话理解规则。

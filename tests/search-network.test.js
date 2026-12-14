@@ -224,7 +224,9 @@ test('天气超时不再回退自建搜索，底层天气连接确实关闭', as
       : { body: '' });
   const value = await search({ text: '测试城明天天气', config: { timeoutMs: 700 },
     llm: { complete: async () => '{"need":true,"kind":"weather","query":"测试城 明天 天气","city":"测试城","timeRange":"tomorrow"}' } });
-  assert.equal(value.status, 'skipped');
+  assert.equal(value.status, 'planned', '天气失败后交给官方托管搜索（返回联网计划，不抓网页）');
+  assert.equal(value.plan.need, true);
+  assert.equal(value.plan.kind, 'web');
   assert.equal(value.reason, 'native_search');
   assert.equal(calls.find(x => new URL(x.url).hostname === 'api.open-meteo.com').destroyed, true);
   assert.ok(!calls.some(x => x.url.includes('bing.com')), '不再回退自建抓取');

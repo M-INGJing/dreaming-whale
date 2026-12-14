@@ -84,6 +84,9 @@ const persona = require('../persona');
 const life = require('../services/life');
 const knownFacts = require('../services/knownFacts');
 const story = require('../services/story');
+const searchTriggers = require('../core/search/triggers');
+const searchStats = require('../services/searchStats');
+const searchFacts = require('../services/searchFacts');
 const selfFacts = require('../services/selfFacts');
 const features = require('../infra/features');
 const { matchMaster, isVerifiedOwner } = require('../core/master');
@@ -582,6 +585,17 @@ class Bot {
   /**
    * 判断并准备好这次回复（不调用模型）。返回 decision。
    */
+  /** 联网搜索总开关：enabled=false 时连官方托管工具也不声明，避免“关了还在搜”。 */
+  _webSearchEnabled() {
+    const ws = (this.config && this.config.websearch) || {};
+    return ws.enabled !== false && ws.native !== false;
+  }
+
+  /** 搜索统计 / 事实沉淀的落盘目录。 */
+  _dataDir() {
+    return (this.config && this.config.paths && this.config.paths.dataDir) || '';
+  }
+
   /** 聊天里让她写/改/继续写故事：先干活，再把结果交给回复生成。 */
   async handleStoryRequest(rawMsg) {
     try {
@@ -1028,6 +1042,7 @@ class Bot {
       text: clean.text,
       history: () => this.recentHeard({ msg, key }).filter(line => line !== clean.text),
       llm: this.llm, config: this.config.websearch || {}, now: this.now(),
+      scope: key, dataDir: this._dataDir(),
       trace: (stage, data) => this.logger?.info('[search] stage=' + stage + ' ' + JSON.stringify(data)),
     });
     if (searchResult.status !== 'skipped') {
@@ -1043,9 +1058,16 @@ class Bot {
     // 长正文按预算整句截断，标记已截断，避免几万字顶爆提示词、或让她假装读完
     const linkFitted = summarize.trimToBudget(linkText, { maxChars: 1200 });
     msg.linkText = linkFitted.truncated ? linkFitted.text + '\n（正文较长，已截断；只据以上片段回应，别假装读完了全文。）' : linkFitted.text;
+    // 通用搜索由官方托管工具执行：模型/渠道不支持时如实降级，不假装查过
+    let searchPlan = searchResult.plan || null;
+    if (searchPlan && searchPlan.need && searchPlan.kind === 'web'
+      && typeof this.llm.canNativeSearch === 'function' && !this.llm.canNativeSearch()) {
+      searchPlan = { ...searchPlan, need: false, reason: 'native_unavailable', unavailable: true };
+    }
     msg.webText = searchResult.text;
     msg.webSearchStatus = searchResult.status === 'skipped' ? '' : searchResult.status;
     msg.webSearchReason = searchResult.reason;
+    msg.searchPlan = searchPlan;
     if (msg.webText) this.logger?.info('联网资料已注入提示词：' + msg.webText.length + ' 字');
 
     // 认真讨论（不是随口闲聊）→ 允许说长一点、有观点
@@ -1799,7 +1821,7 @@ class Bot {
     // 已经吐过字就不能重试，否则用户会看到两段拼接的回复。
     while (true) {
       try {
-        for await (const piece of this.llm.stream({ system: decision.system, turns: decision.turns, signal, webSearch: true })) {
+        for await (const piece of this.llm.stream({ system: decision.system, turns: decision.turns, signal, webSearch: this._webSearchEnabled() })) {
           sent = true;
           yield piece;
         }
@@ -1984,7 +2006,7 @@ class Bot {
     // 最后的兜底：还在复读就整句重来，不能把别人的话或自己上一句原样发回去
     const heardList = (decision && decision.heardList) || [String((decision && decision.msg && (decision.msg.cleanText || decision.msg.text)) || '')];
     const ownList = (decision && decision.ownList) || [];
-    if (heardList.some((h) => isEcho(text, h)) || ownList.some((h) => isEcho(text, h))) {
+    if (!(decision && decision.allowEcho) && (heardList.some((h) => isEcho(text, h)) || ownList.some((h) => isEcho(text, h)))) {
       const fightingNow = Boolean(decision && decision.msg && decision.msg.fight);
       const line = fightingNow
         ? persona.clapbackPick(['重', '爹味', '反问'], this.rng)
@@ -2225,6 +2247,8 @@ class Bot {
     }
     // 私聊的直接请求由程序处理，避免模型漏写标记或误报已送达。
     const msg = decision.msg;
+    // 之前 _handleOnce 里漏了 nowMs：recordSelfFacts / 搜索引用统计会被 catch 静默吞掉
+    const nowMs = Date.now();
     const stickerRequest = localWechat && msg?.platform === 'wechat' && msg.chatType === 'private'
       && stickers.isOn(this.config)
       && /^(?:请|麻烦)?\s*(?:给我|帮我)?\s*(?:发(?:给我)?|来|甩|丢)\s*(?:一?[个张]|点)?\s*(?:(傲娇|炸毛|开心)(?:的)?\s*)?(?:表情包|表情|动图|贴纸|梗图)(?:吧|呗|嘛|呀|啊|吗)?[\s。！!？?~～]*$/.exec(String(msg.text || '').trim());
@@ -2244,7 +2268,7 @@ class Bot {
       } else if (decision.mock) {
         text = decision.text;
       } else {
-        text = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: true });
+        text = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: this._webSearchEnabled() });
         // 模型有时候只会把别人说过的话复读一遍，或者重复自己上一句，这种重写一次
         const heardList = this.recentHeard(decision);
         const ownList = this.recentOwn(decision);
@@ -2253,7 +2277,9 @@ class Bot {
         const repeatsSomeone = heardList.some((h) => isEcho(text, h));
         const repeatsSelf = ownList.some((h) => isEcho(text, h));
         const reasks = reasksTopic(text, ownList, heardList);
-        if (repeatsSomeone || repeatsSelf || reasks) {
+        // 复用上次联网事实回答同一问题时，答案本来就会和上次很像，不按“复读”处理
+        const cachedAnswer = Boolean(decision.msg && decision.msg.searchPlan && decision.msg.searchPlan.cached);
+        if (!cachedAnswer && (repeatsSomeone || repeatsSelf || reasks)) {
           const why = reasks
             ? '又在追问刚聊过、对方还没接的话茬'
             : (repeatsSelf ? '在重复你自己刚才说过的话' : '在复读别人的话');
@@ -2263,7 +2289,7 @@ class Bot {
               system: decision.system + '\n\n【重写要求】你刚才的回答' + why + '，不合格。现在重写：换一个说法，给出新的信息或明确态度；不能出现对方原句，也不能重复你上面说过的话，更不能把刚问过、对方没接的话茬再问一遍。',
               turns: decision.turns,
               signal,
-              webSearch: true,
+              webSearch: this._webSearchEnabled(),
             });
             // 只有重写合格才采用（M18）：以前不合格时 `else text = retry || text` 照样把
             // 还在复读的 retry 发出去，这道校验形同虚设；不合格就保留原文，finalize 里
@@ -2285,7 +2311,7 @@ class Bot {
       // 上下文超长：砍掉一半 turns 只重试一次，保留当前消息；不要退化成只发当前一句。
       if (isContextLengthError(err) && this.shrinkTurnsForContext(decision)) {
         try {
-          retried = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: true });
+          retried = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: this._webSearchEnabled() });
           this.logger && this.logger.warn('上下文超长，半窗重试成功');
         } catch (err2) {
           this.logger && this.logger.error('半窗重试仍失败：' + describeError(err2));
@@ -2301,7 +2327,7 @@ class Bot {
         const switched = this.llm.switchFallback();
         if (switched) {
           try {
-            retried = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: true });
+            retried = await this.llm.complete({ system: decision.system, turns: decision.turns, signal, webSearch: this._webSearchEnabled() });
             this.logger && this.logger.warn(`已切到备用服务商 ${switched.label} 并重试成功`);
           } catch (err2) {
             this.logger && this.logger.error('备用服务商也失败了：' + describeError(err2));
@@ -2312,7 +2338,7 @@ class Bot {
         try {
           const sys = sanitizeForModel(decision.system || '');
           const cur = sanitizeForModel((decision.msg && (decision.msg.cleanText || decision.msg.text)) || '');
-          retried = await this.llm.complete({ system: sys, turns: cur ? [{ role: 'user', content: cur }] : [], signal, webSearch: true });
+          retried = await this.llm.complete({ system: sys, turns: cur ? [{ role: 'user', content: cur }] : [], signal, webSearch: this._webSearchEnabled() });
           this.logger && this.logger.warn('内容审核拦截，已丢掉历史用精简上下文重试成功');
         } catch (err2) {
           this.logger && this.logger.error('精简重试仍失败：' + describeError(err2));
@@ -2329,6 +2355,32 @@ class Bot {
       }
     }
     text = String(text == null ? '' : text).trim();
+    // 联网核验的交付检查：该搜的题，回答要带来源/时间，或明确说没查到；否则补写一次
+    let searchCited = false;
+    let searchNeeded = false;
+    try {
+      const plan = decision.msg && decision.msg.searchPlan;
+      searchNeeded = Boolean(plan && plan.need);
+      if (searchNeeded) {
+        searchCited = searchTriggers.hasCitation(text);
+        const requireCitation = !(this.config.websearch && this.config.websearch.requireCitation === false);
+        if (!searchCited && requireCitation && !decision.canned && !decision.mock) {
+          this.logger && this.logger.warn('[search] 该联网核验的回答没带出处/没连上，补写一次');
+          try {
+            const retry = await this.llm.complete({
+              system: decision.system + '\n\n【必须补出处】刚才的回答没有给出联网核验的来源或时间，也没有明确说“没查到”。请先用搜索工具核验后再答；回答里自然带来源与时间（如“据 12 月 14 日…报道”），或者明确说“没查到最新”。不要编来源，别说“根据搜索结果”。',
+              turns: decision.turns,
+              signal,
+              webSearch: this._webSearchEnabled(),
+            });
+            if (retry && String(retry).trim()) {
+              text = String(retry).trim();
+              searchCited = searchTriggers.hasCitation(text);
+            }
+          } catch { /* 重写失败就保留原回答 */ }
+        }
+      }
+    } catch { /* 交付检查失败不影响回复 */ }
     this.recordUsage(decision, this.usageSince(usageMark));
     const longChat = Boolean(decision.longChat);
     // 她说的自己的事写进 life：换会话问「你今天吃啥了」也能答上来
@@ -2342,15 +2394,27 @@ class Bot {
           system: decision.system,
           turns: decision.turns,
           signal,
-          webSearch: false,
+          webSearch: this._webSearchEnabled() && Boolean(decision.msg && decision.msg.searchPlan && decision.msg.searchPlan.need),
         });
         if (more && String(more).length > String(text).length) text = more;
       } catch { /* 重试失败用原文 */ }
     }
+    if (decision.msg && decision.msg.searchPlan && decision.msg.searchPlan.cached) decision.allowEcho = true;
     const bubbles = this.finalize(decision, text, { longChat });
     if (!bubbles.length) return { action: 'ignore', reason: 'empty_reply' };
     // 群里骂人时要真 @ 到对方：优先用靶子，其次看正文开头有没有 @名字
     const finalText = decision.finalText || text;
+    // 记引用率；带出处、且不是“没查到”的回答沉淀为可复用事实（同话题短时间内不再重复搜）
+    try {
+      const plan = decision.msg && decision.msg.searchPlan;
+      if (plan) {
+        searchStats.noteCitation({ dataDir: this._dataDir(), now: new Date(nowMs), need: searchNeeded, cited: searchCited, query: plan.need ? (plan.query || '') : '' });
+        if (searchNeeded && searchCited && plan.query
+          && !/(查不到|没查到|没搜到|没找到|搜不到|不确定|没有最新|暂无|未能确认|无法确认)/.test(finalText)) {
+          searchFacts.remember(this._dataDir(), { query: plan.query, text: finalText, at: new Date(nowMs) });
+        }
+      }
+    } catch { /* 统计失败不影响发送 */ }
     const atMatch = finalText.match(/^@\s*([^\s，,：:！!？?。]+)/);
     const mention = (decision.msg && decision.msg.fightTarget && decision.msg.fightTarget.name)
       || (atMatch ? atMatch[1] : '');

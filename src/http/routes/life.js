@@ -6,6 +6,7 @@
 
 const life = require('../../services/life');
 const story = require('../../services/story');
+const searchStats = require('../../services/searchStats');
 const { json } = require('../util');
 
 module.exports = function register(router) {
@@ -24,6 +25,12 @@ module.exports = function register(router) {
   router.post('/api/story/start', async (runtime, req, res) => {
     const episode = await story.startEpisode(runtime);
     return json(res, 200, { ok: true, episode, block: story.blockFor(runtime.config) });
+  });
+
+  // 联网搜索的每日统计（只读：触发/搜索/引用率/费用估算/最近 query）
+  router.get('/api/search/stats', (runtime, req, res) => {
+    const dir = (runtime.config.paths && runtime.config.paths.dataDir) || '';
+    return json(res, 200, { ok: true, stats: searchStats.summary(dir, 7) });
   });
 
   // 重写当前集的大纲/分镜（新提示词更详细；也方便手动补写）

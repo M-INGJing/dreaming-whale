@@ -295,7 +295,7 @@ class DeepSeekClient {
     this.presencePenalty = Number(ds.presencePenalty) || 0;
     // 官方托管联网搜索（deepseek_web_search 工具）：默认开，websearch.native=false 才关。
     const ws = this.config.websearch || {};
-    this.nativeSearch = ws.native !== false;
+    this.nativeSearch = ws.native !== false && ws.enabled !== false;
     this.maxTokens = ds.maxTokens || 700;
     this.timeoutMs = ds.timeoutMs || 45000;
     // 聊天默认关思考（快）；开了先想一遍再答。后台抽取显式传 thinking:false。

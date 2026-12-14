@@ -146,11 +146,21 @@
     }
   },
   "websearch": {
-    "_说明": "联网搜索。native=true 用 DeepSeek 官方托管搜索（deepseek_web_search 工具，deepseek-flash 下由服务端自动搜索并附引用，有额外费用约 5 元/千次）；native=false 则不声明该工具。city 填所在城市用于天气补全；enabled=false 关闭所有联网",
+    "_说明": "联网搜索。native=true 用 DeepSeek 官方托管搜索（deepseek_web_search 工具，deepseek-flash 下由服务端自动搜索并附引用，约 5 元/千次）；proactive=true 时规则/路由会主动判断该不该搜（searchRatio=high 更积极），不再只靠模型自觉；weather/热榜走专用源；enabled=false 关闭全部联网；dailyLimit 每日联网搜索软上限；perChatCooldownSec 同话题冷却；requireCitation 要求回答带来源/时间",
     "enabled": true,
     "native": true,
     "city": "",
-    "timeoutMs": 8000
+    "timeoutMs": 8000,
+    "proactive": true,
+    "searchRatio": "high",
+    "routerCacheMinutes": 30,
+    "dailyLimit": 200,
+    "perChatCooldownSec": 30,
+    "queryMaxChars": 60,
+    "strictDays": 7,
+    "normalDays": 30,
+    "requireCitation": true,
+    "factTtlMinutes": 30
   },
   "xhs": {
     "_说明": "小红书（搜攻略/读笔记/发笔记）。总开关在 features.xhs（默认关）。url 指向本机 xiaohongshu-mcp 服务（可复用 dsh-xhs-whale 的修改版服务，默认 http://127.0.0.1:18060）；token 服务端开了鉴权才填；requireConfirm=true 发布前回显草稿等对方「发」确认；maxPublishPerDay 每日发布上限",
