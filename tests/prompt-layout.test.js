@@ -194,6 +194,10 @@ test('features.staticSystem=false：system 与改造前逐字一致（回滚开�
   };
 
   for (const [name, ctx] of Object.entries(scenarios)) {
+    if (process.env.UPDATE_PROMPT_FIXTURES) {
+      fs.writeFileSync(path.join(dir, `${name}.txt`), persona.buildSystem(ctx), 'utf8');
+      continue;
+    }
     const want = fs.readFileSync(path.join(dir, `${name}.txt`), 'utf8');
     assert.equal(persona.buildSystem(ctx), want, `旧行为（${name}）必须逐字一致，回滚才不会翻车`);
   }
