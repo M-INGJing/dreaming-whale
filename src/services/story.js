@@ -858,14 +858,17 @@ function detectChatIntent(text) {
   const epMatch = t.match(/第\s*(\d+)\s*集/);
   const targetNo = epMatch ? Number(epMatch[1]) : 0;
   const storyWord = /(剧情|大纲|分镜|脚本|故事|第\s*\d+\s*集|这一集|这集|下一集|下集|主角|阿鲸|人物|角色|结尾|结局|桥段|台词)/.test(t);
+  // 问「改成什么了/讲什么」不是改，别误触发
+  const asksWhat = /(改成|换成|变成|写成)(什么|啥|哪)|什么了|成了什么|是什么|是啥|讲什么|讲啥|说了什么/.test(t);
   // 1) 改剧情
   if (storyWord && /(改|换|调整|删|去掉|重写|反过来|不要|别让|加个|加一个|加段)/.test(t)) {
-    if (!/^(怎么|为什么|啥|什么|哪)/.test(t)) return { kind: 'revise', targetNo, raw: t };
+    if (!asksWhat && !/^(怎么|为什么|为啥|啥|什么|哪)/.test(t)) return { kind: 'revise', targetNo, raw: t };
   }
-  if (storyWord && /(结局|结尾|开头|剧情|大纲|分镜|人设|角色|桥段|台词).{0,14}(改成|换成|改一下|改改|改得|调整成)|把.{1,24}(改成|换成)|加个?(角色|人物|桥段|反转|梗|情节)/.test(t)) {
+  if (storyWord && !asksWhat && /(结局|结尾|开头|剧情|大纲|分镜|人设|角色|桥段|台词).{0,14}(改成|换成|改一下|改改|改得|调整成)|把.{1,24}(改成|换成)|加个?(角色|人物|桥段|反转|梗|情节)/.test(t)) {
     return { kind: 'revise', targetNo, raw: t };
   }
-  // 2) 继续写 / 写某一阶段
+  // 2) 继续写 / 写某一阶段（问句「分镜写了吗」不算）
+  const isQuestion = /[?？]/.test(t) || /(吗|呢|什么|啥|怎么|哪|了没|了吗|写完没)/.test(t);
   const stageMap = [
     [/(分镜|storyboard)/i, 'storyboard'],
     [/(画面|素材|生成)/, 'generate'],
@@ -874,20 +877,20 @@ function detectChatIntent(text) {
     [/(发布|存档)/, 'publish'],
     [/(复盘|总结)/, 'review'],
   ];
-  if (/(继续写|接着写|往下写|推进|写下去|继续做|把.{0,8}写完|继续写下去)/.test(t)) {
+  if (!isQuestion && /(继续写|接着写|往下写|推进|写下去|继续做|把.{0,8}写完|继续写下去)/.test(t)) {
     let stage = null;
     for (const [re, st] of stageMap) { if (re.test(t)) { stage = st; break; } }
     return { kind: 'continue', stage, targetNo, raw: t };
   }
   const stageHit = stageMap.find(([re]) => re.test(t));
-  if (stageHit && /(写|做|弄|出|来|开始|帮我|给我)/.test(t)) {
+  if (!isQuestion && stageHit && /(写|做|弄|出|来|开始|帮我|给我)/.test(t)) {
     return { kind: 'continue', stage: stageHit[1], targetNo, raw: t };
   }
-  // 3) 写一集 / 下一集
-  if (/(写|开|来|构思|整|创作).{0,8}(一集|新一集|新集|个故事|一集故事)|写下一集|开新集|新的?一集|下一集(写|讲|是)?(什么|啥)?/.test(t)) {
+  // 3) 写一集 / 下一集（问句不算）
+  if (!isQuestion && /(写|开|来|构思|整|创作).{0,8}(一集|新一集|新集|个故事|一集故事)|写下一集|开新集|新的?一集|下一集(写|讲|是)?(什么|啥)?/.test(t)) {
     return { kind: 'write', targetNo, raw: t };
   }
-  if (/(写|编).{0,6}第\s*\d+\s*集/.test(t)) return { kind: 'write', targetNo, raw: t };
+  if (!isQuestion && /(写|编).{0,6}第\s*\d+\s*集/.test(t)) return { kind: 'write', targetNo, raw: t };
   return null;
 }
 

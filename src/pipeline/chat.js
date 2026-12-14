@@ -1115,7 +1115,8 @@ class Bot {
     } catch (err) {
       this.logger?.warn?.('[facts] 已知事实抽取失败 ' + describeError(err));
     }
-    const longChat = detectLongChat(this.config, clean.text, historyForTurns, nowMs);
+    // 聊到剧情时按长聊处理：允许 2~4 句把剧情讲清楚（不受 100 字限制）
+    const longChat = detectLongChat(this.config, clean.text, historyForTurns, nowMs) || Boolean(storyDetail);
     if (longChat) this.logger?.info('[长聊] 本轮回 2~3 句：' + String(clean.text || '').slice(0, 20));
     const groupParticipants = isGroup
       ? [...new Set(history.filter((m) => m.role === 'user' && m.name).map((m) => String(m.name)))].slice(-16)
@@ -1242,9 +1243,9 @@ class Bot {
     }
     let storyHint = '';
     if (storyNote) {
-      storyHint = `（你刚完成了一次剧情操作：${storyNote}；回复时自然告诉对方结果，可以引用下面的详细剧情，别说做不到。）`;
+      storyHint = `（你刚完成了一次剧情操作：${storyNote}；回复时自然告诉对方结果，最好带上 1~2 个新剧情里的具体细节，别说做不到。）`;
     } else if (storyDetail && storyMention) {
-      storyHint = '（对方提到了你在做的剧：按下面【详细剧情】里的具体内容回答，别只说标题；对方要改剧情就如实说改了什么/还没改。）';
+      storyHint = '（对方提到了你在做的剧：如果是在问剧情，就用 2~4 句把这一集具体发生了什么讲清楚——谁、想干嘛、怎么翻车/反转、结尾如何——引用下面【详细剧情】里的大纲情节和台词，别只回标题；如果对方要改剧情而你还没改，就说明可以怎么改。）';
     }
     const tail = [
       promptParts.tail,

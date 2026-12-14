@@ -53,6 +53,13 @@ test('意图识别：改剧情 / 继续写 / 写一集 / 纯问 / 普通聊天',
   assert.equal(story.detectChatIntent('把饭改成面'), null);
   assert.equal(story.detectChatIntent('今天吃什么'), null);
   assert.equal(story.detectChatIntent('这个故事真好笑'), null);
+
+  // 问句不能误触发写/改
+  assert.equal(story.detectChatIntent('第2集结局现在改成什么了'), null);
+  assert.equal(story.detectChatIntent('分镜写了吗'), null);
+  assert.equal(story.detectChatIntent('第2集什么时候写完？'), null);
+  // 请求式问句仍算改
+  assert.equal(story.detectChatIntent('能不能把结局改成她升职了？')?.kind, 'revise');
 });
 
 test('chatBlock：能讲出大纲、分镜、台词和已写稿件', () => {
