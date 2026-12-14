@@ -337,7 +337,8 @@ function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, no
   const shared = [
     '你叫' + who + '，现在是你自己主动找人说话（对方没先开口）。',
     '对方叫「' + (name || master) + '」。',
-    '只输出一句话（8~24 个字），像真人随手发的一条微信。',
+    '只输出 1~3 句短话，每句 6~20 个字，像真人随手发的微信；每句一行。',
+    '- 宁短勿长：一句话能说完就别拉长；想说的多就拆成两三行，不要写成一大段。',
     '- 不要自我介绍，不要说「我是 AI / 模型」，不要解释为什么找他。',
     '- 不要用颜文字堆砌（最多一个），不要用「~」。',
     '- 只输出这一句话本身，不要引号，不要换行。',
@@ -383,15 +384,80 @@ function buildCarePrompt({ persona = {}, recent = [], name = '', hour = null, no
 }
 
 /** 清理模型输出：先取第一行，再去掉引号 / 波浪号 */
+const CARE_BUBBLE_MAX = 20;
+const CARE_MAX_BUBBLES = 3;
+const CARE_TOTAL_MAX = 120;
+
+function _cleanLine(raw) {
+  let s = String(raw == null ? '' : raw).trim();
+  s = s.replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g, '').trim();
+  s = s.replace(/\s+/g, ' ');
+  return s;
+}
+
+function _stripTail(s) {
+  return String(s || '').replace(/[。！!；;，,、~～\s]+$/g, '').trim();
+}
+
+/**
+ * 主动搭话拆气泡：不截断，太长就按标点拆成多条短句（更像真人连发几条微信）。
+ * 规则：先按行/句末标点切句；长句再按逗号拆；每条约 20 字；最多 3 条；
+ * 极端超长（>120 字）才在句边界截断并标记。
+ * @returns {{text:string,bubbles:string[],truncated:boolean}}
+ */
+function cleanCareBubbles(raw) {
+  const source = String(raw == null ? '' : raw);
+  const lines = source.split(/\r?\n/).map(_cleanLine).filter(Boolean);
+  const bubbles = [];
+  for (const line of lines) {
+    // 一行内：先按句末标点切句；长句再按逗号拆；再打包成 <=20 字的气泡
+    const units = [];
+    const parts = line.match(/[^。！!？?；;]+[。！!？?；;]?/g) || [line];
+    for (const part of parts) {
+      const t = part.trim();
+      if (!t) continue;
+      if (t.length <= CARE_BUBBLE_MAX) { units.push(t); continue; }
+      const clauses = t.split(/(?<=[，,])/).map((x) => x.trim()).filter(Boolean);
+      let acc = '';
+      for (const c of clauses) {
+        if (!acc) acc = c;
+        else if ((acc + c).length <= CARE_BUBBLE_MAX) acc += c;
+        else { units.push(acc); acc = c; }
+      }
+      if (acc) units.push(acc);
+    }
+    let cur = '';
+    for (const u of units) {
+      if (!cur) cur = u;
+      else if ((cur + u).length <= CARE_BUBBLE_MAX) cur += u;
+      else { bubbles.push(cur); cur = u; }
+    }
+    if (cur) bubbles.push(cur);
+  }
+  let out = bubbles.map(_stripTail).filter(Boolean);
+  if (!out.length) return { text: '', bubbles: [], truncated: false };
+  if (out.length > CARE_MAX_BUBBLES) {
+    const tail = _stripTail(out.slice(CARE_MAX_BUBBLES - 1).join('，'));
+    out = [...out.slice(0, CARE_MAX_BUBBLES - 1), tail];
+  }
+  let truncated = false;
+  if (out.join('\n').length > CARE_TOTAL_MAX) {
+    let acc = '';
+    for (const b of out) {
+      if ((acc + b).length > CARE_TOTAL_MAX) break;
+      acc += (acc ? '\n' : '') + b;
+    }
+    if (!acc) acc = out[0].slice(0, CARE_TOTAL_MAX);
+    out = acc.split('\n');
+    truncated = true;
+  }
+  return { text: out.join('\n'), bubbles: out, truncated };
+}
+
 function cleanCareText(raw) {
-  let t = String(raw == null ? '' : raw).trim();
-  // 先按行切：模型有时会先来一句废话换行，再给正文
-  const firstLine = t.split(/\r?\n/).map((x) => x.trim()).filter(Boolean)[0] || '';
-  t = firstLine || t;
-  // 引号要按「行内」剥，否则第一行尾部的引号会留下来
-  t = t.replace(/^["'“”‘’「」『』]+|["'“”‘’「」『』]+$/g, '').trim();
-  t = t.replace(/[~～]+\s*$/g, '').trim();
-  return t.slice(0, 40).trim();
+  // 兼容旧调用：只取第一行并清洗，不再截断
+  const first = String(raw == null ? '' : raw).split(/\r?\n/).map(_cleanLine).filter(Boolean)[0] || '';
+  return first.replace(/[~～]+\s*$/g, '').trim();
 }
 
 /** 白名单默认值：主人 + 文件传输助手（自己给自己发，永远安全） */
@@ -555,6 +621,7 @@ module.exports = {
   sceneConflict,
   topicKeys,
   cleanCareText,
+  cleanCareBubbles,
   formatMinutes,
   DEFAULT_WINDOW,
 };

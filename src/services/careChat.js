@@ -151,7 +151,7 @@ async function careForChat(runtime, chatId, opts = {}) {
   if (runtime.llm.isMock) {
     const text = nextTemplate(mode);
     remember(text, runtime.config);
-    return { ok: true, text, mock: true, hour, mode };
+    return { ok: true, text, bubbles: [text], truncated: false, mock: true, hour, mode };
   }
 
   // 分享模式优先说她今天真实发生的事（来自 life 日程），不要随机编
@@ -174,7 +174,7 @@ async function careForChat(runtime, chatId, opts = {}) {
       material += '\n\n【你今天的事（挑一件分享，不要罗列）】\n- ' + lifeEvents.slice(-3).join('\n- ');
     }
     const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: material }] });
-    return care.cleanCareText(raw);
+    return care.cleanCareBubbles(raw);
   };
 
   const acceptable = (text, m) => {
@@ -193,20 +193,32 @@ async function careForChat(runtime, chatId, opts = {}) {
   };
 
   try {
-    let text = await generate(mode);
+    let got = await generate(mode);
+    let text = got.text;
+    let bubbles = got.bubbles || [];
+    let truncated = Boolean(got.truncated);
     if (!acceptable(text, mode)) {
       const alt = mode === 'continue' ? 'share' : 'continue';
       const retry = await generate(alt);
-      if (acceptable(retry, alt)) text = retry;
+      if (acceptable(retry.text, alt)) {
+        text = retry.text;
+        bubbles = retry.bubbles || [];
+        truncated = Boolean(retry.truncated);
+      }
     }
-    if (!acceptable(text, mode)) text = nextTemplate(mode);
+    if (!acceptable(text, mode)) {
+      text = nextTemplate(mode);
+      bubbles = [text];
+      truncated = false;
+    }
+    if (!bubbles.length) bubbles = [text];
     remember(text, runtime.config);
-    return { ok: true, text, mock: false, hour, mode };
+    return { ok: true, text, bubbles, truncated, mock: false, hour, mode };
   } catch (err) {
     runtime.logger.warn('搭话模型失败，用内置台词：' + (err && err.message));
     const text = nextTemplate(mode);
-    remember(text);
-    return { ok: true, text, mock: true, fallback: true, hour, mode };
+    remember(text, runtime.config);
+    return { ok: true, text, bubbles: [text], truncated: false, mock: true, fallback: true, hour, mode };
   }
 }
 

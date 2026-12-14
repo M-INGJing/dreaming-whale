@@ -96,37 +96,53 @@ class LoopMixin:
                 continue
             try:
                 r2 = G.LOCAL_HTTP.get(base + '/api/care', params={'chat': u}, timeout=40)
-                text = str((r2.json() or {}).get('text') or '').strip()
+                payload = r2.json() or {}
+                text = str(payload.get('text') or '').strip()
+                raw_bubbles = payload.get('bubbles')
+                bubbles = [str(x).strip() for x in raw_bubbles if str(x).strip()] if isinstance(raw_bubbles, list) else []
             except Exception as e:
                 G.log('生成搭话失败：', repr(e))
                 continue
-            if not text:
+            if not text and not bubbles:
                 continue
-            G.log('主动搭话 →', name, text[:30])
+            if not bubbles:
+                bubbles = [text]
+            text = text or '\n'.join(bubbles)
+            G.log('主动搭话 →', name, text[:30], '（%d 条）' % len(bubbles))
             # 先记账再发送：发送过程中崩溃/卡死也不会在下一分钟重复生成同一类话
             save_state({'lastTs': G.time.time(), 'day': today, 'count': sent})
+            sent_ok = 0
             try:
-                ok = self.send_text(text, name, u)
-                if ok is False:
+                for idx, part in enumerate(bubbles):
+                    if idx:
+                        G.time.sleep(0.6)
+                    ok = self.send_text(part, name, u)
+                    if ok is False:
+                        break
+                    sent_ok += 1
+                    # 主动消息也要进内核记忆，否则下一轮她会说「我没说过」
+                    try:
+                        G.LOCAL_HTTP.post(base + '/api/care/sent',
+                                          json={'chatId': u,
+                                                'chatType': 'group' if str(u).endswith('@chatroom') else 'private',
+                                                'text': part},
+                                          timeout=8)
+                    except Exception as e2:
+                        G.log('主动搭话回写记忆失败：', repr(e2))
+                if sent_ok == 0:
                     # 失败退避 15 分钟，避免「每分钟重试 + 每次重新生成」刷屏
                     save_state({'lastTs': G.time.time(), 'day': today, 'count': sent,
                                 'backoffUntil': G.time.time() + 900})
                     G.log('主动搭话发送失败，15 分钟后再试')
                 else:
                     save_state({'lastTs': G.time.time(), 'day': today, 'count': sent + 1})
-                    # 主动消息也要进内核记忆，否则下一轮她会说「我没说过」
-                    try:
-                        G.LOCAL_HTTP.post(base + '/api/care/sent',
-                                          json={'chatId': u,
-                                                'chatType': 'group' if str(u).endswith('@chatroom') else 'private',
-                                                'text': text},
-                                          timeout=8)
-                    except Exception as e2:
-                        G.log('主动搭话回写记忆失败：', repr(e2))
+                    if sent_ok < len(bubbles):
+                        G.log('主动搭话只发出 %d/%d 条' % (sent_ok, len(bubbles)))
             except Exception as e:
                 G.log('主动搭话发送失败：', repr(e))
-                save_state({'lastTs': G.time.time(), 'day': today, 'count': sent,
-                            'backoffUntil': G.time.time() + 900})
+                save_state({'lastTs': G.time.time(), 'day': today,
+                            'count': sent + (1 if sent_ok else 0),
+                            'backoffUntil': 0 if sent_ok else G.time.time() + 900})
 
     def battery_watch(self):
         while True:
