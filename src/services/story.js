@@ -193,6 +193,19 @@ function appendContinuity(config, line) {
 }
 
 /** 本周剧的状态行，给聊天用。 */
+const DRAFT_LABELS = { storyboard: '分镜', assets: '画面', voiceover: '配音', edit: '精剪' };
+
+function draftSummary(ep) {
+  const out = [];
+  if (Array.isArray(ep.outline) && ep.outline.length) out.push('大纲');
+  const d = (ep && ep.drafts) || {};
+  for (const key of ['storyboard', 'assets', 'voiceover', 'edit']) {
+    const v = d[key];
+    if (Array.isArray(v) ? v.length : Boolean(v)) out.push(DRAFT_LABELS[key]);
+  }
+  return out;
+}
+
 function blockFor(config) {
   const ep = latestEpisode(config);
   if (!ep) {
@@ -206,11 +219,12 @@ function blockFor(config) {
   const title = ep.title || `第${ep.no}集`;
   const extra = ep.blocked ? `，卡在：${ep.blocked}` : (ep.mood ? `，心情：${ep.mood}` : '');
   const what = ep.logline ? `｜${String(ep.logline).slice(0, 60)}` : '';
-  // 集数事实：避免她编出「第0集/上集」
   const fact = Number(ep.no) === 1
     ? '｜这是第1集（首集，没有上集/第0集）'
     : `｜这是第${ep.no}集`;
-  return `【这周剧】${title}（${stage}${extra}）${what}${fact}`;
+  const drafts = draftSummary(ep);
+  const draftText = drafts.length ? `｜稿件：${drafts.join('/')}` : '';
+  return `【这周剧】${title}（${stage}${extra}）${what}${draftText}${fact}`;
 }
 
 function newEpisode(config, no) {
@@ -378,26 +392,31 @@ function toneText() {
 
 async function idea(runtime, inputs) {
   const system = [
-    '你是《AI打工实录》的编剧，只在脑海里工作，只输出 JSON。',
-    '这是一部单元剧：每集让主角阿鲸去一个岗位打工，伪纪录片口吻，轻喜剧。',
-    '要求：',
+    '你是《AI打工实录》的选题策划，只输出 JSON。',
+    '每一集是一个单元剧：阿鲸去干一份新活/新兼职，AI 打工人视角，轻喜剧+治愈。',
+    '要求',
     toneText(),
     '- 从素材里挑一个这周最好写、最好笑、又不丧的角度；题材不要和最近 3 集撞型。',
-    '- 如果上集有卡点，这集必须避开同类难点，或者把它变成一个剧情梗。',
-    '- 输出 JSON：{"title":"第N集·具体岗位","logline":"一句话","theme":"一句话主题","tone":"轻喜剧"}',
+    '- 如果上集有卡点，这集选题要避开同类难点，或者把它变成一个剧情梗。',
+    '- title：《第N集·有梗的副标题》；logline：一句话写清「谁想干嘛 → 怎么翻车 → 怎么收」（30~60 字）；theme：一句人话主题（20~40 字）；tone：轻喜剧/治愈。',
+    '- hook：开场 30 秒抓人的画面或事件（30~60 字）；twist：中段最大反转或笑点（30~60 字）；ending：结尾暖点/回味（30~60 字）。',
+    '只输出 JSON：{"title":"...","logline":"...","theme":"...","tone":"...","hook":"...","twist":"...","ending":"..."}',
   ].join('\n');
-  const user = `本周要写第 ${nextEpisodeNo(runtime.config)} 集。\n\n` + inputsText(inputs);
+  const user = `这次要写第 ${nextEpisodeNo(runtime.config)} 集\n\n` + inputsText(inputs);
   let parsed = null;
   try {
-    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 700 });
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 900 });
     parsed = parseModelJson(raw);
   } catch { parsed = null; }
   const no = nextEpisodeNo(runtime.config);
   const out = {
-    title: (parsed && parsed.title) || `第${no}集·去便利店当夜班店员`,
-    logline: (parsed && parsed.logline) || '阿鲸以为夜班很清闲，结果遇到了来买关东煮的旧同事。',
-    theme: (parsed && parsed.theme) || '被认出来，也不一定是坏事',
+    title: (parsed && parsed.title) || `第${no}集·去当午夜便利店店员`,
+    logline: (parsed && parsed.logline) || '阿鲸为了攒工分去便利店上夜班，结果遇上一位只买一颗糖的奇怪客人。',
+    theme: (parsed && parsed.theme) || '顺手帮一把，也是一种聪明。',
     tone: (parsed && parsed.tone) || '轻喜剧',
+    hook: (parsed && parsed.hook) || '开场阿鲸信心满满地掏出排班表，下一秒关东煮锅盖被猫掀翻。',
+    twist: (parsed && parsed.twist) || '她以为最难缠的客人，其实只是想把糖留给晚归的人。',
+    ending: (parsed && parsed.ending) || '阿鲸把多送的那颗糖揣进兜里，工牌上多了一枚糖纸贴纸。',
   };
   return out;
 }
@@ -405,30 +424,34 @@ async function idea(runtime, inputs) {
 async function outline(runtime, inputs, ideaObj) {
   const system = [
     '你是《AI打工实录》的编剧，只输出 JSON。',
-    '把选题扩成一集短片的大纲 + 分镜 beats。',
-    '要求：',
+    '根据选题写一集 2~3 分钟短剧的详细大纲 + 分镜初稿。',
+    '要求',
     toneText(),
-    '- outline：3~5 幕，每幕 1 句；scenes：4~8 场，每场 {no, beat, shot, dialog, mood}；',
-    '- continuity：{"callbacks":["引用前情"],"callbacksSet":["新埋的伏笔 + 计划回收集数"]}；',
-    '- 角色口吻符合 bible；不要和已有前情冲突；结尾留一点暖意。',
-    '输出 JSON：{"outline":[...],"scenes":[...],"continuity":{...}}',
+    '- outline：5~7 幕连续剧情，每幕 100~160 字（不是一句话概括）；每幕写清：场景、阿鲸想干什么、怎么翻车或升级、笑点或反转、结尾留什么钩子；整集节奏要「开场抓人 → 麻烦升级 → 反转/高潮 → 暖收尾」。',
+    '- scenes：6~10 场，每场 {no, beat（60~100 字具体动作）, shot（景别/镜头）, dialog（2~4 句有梗的口语台词，标清谁说的）, mood}；台词要有笑点，别写成说明书。',
+    '- 主角是阿鲸（AI 打工人），别偏题；结尾要暖；不要负面、不要丧、不要讽刺弱者。',
+    '- continuity：{"callbacks":["回收前面哪句/哪集"],"callbacksSet":["这集埋的梗 + 计划哪集回收"]}。',
+    '只输出 JSON：{"outline":[...],"scenes":[...],"continuity":{...}}',
   ].join('\n');
-  const user = inputsText(inputs) + '\n\n【本周选题】\n' + JSON.stringify(ideaObj, null, 2);
+  const user = inputsText(inputs) + '\n\n【这集选题】\n' + JSON.stringify(ideaObj, null, 2);
   let parsed = null;
   try {
-    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 1600 });
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 3200 });
     parsed = parseModelJson(raw);
   } catch { parsed = null; }
   const fallbackOutline = [
-    '1. 应聘：阿鲸吹牛说自己在人类地方干过',
-    '2. 上岗：被一个具体的小事难住',
-    '3. 翻车：好心办坏事，被投诉',
-    '4. 高潮：主管/客人帮它圆场',
-    '5. 结尾：工牌上多了一点小东西（暖意）',
+    '1. 应聘：阿鲸信心满满地来报到，掏出自己做的「效率优化方案」，主管欲言又止。',
+    '2. 上岗：第一单就遇上怪客人，阿鲸按流程硬套，结果把简单的事办得越来越复杂。',
+    '3. 升级：围观的人越来越多，场面开始失控，阿鲸越急越出错，恨不得给自己按暂停键。',
+    '4. 反转：一个最不 AI 的办法意外解决了问题，阿鲸愣在原地，第一次怀疑自己的算法。',
+    '5. 收尾：主管没说什么，只在她工牌上贴了一枚小贴纸；阿鲸嘴上嫌弃，回头偷偷按了按。',
   ];
   const fallbackScenes = [
-    { no: 1, beat: '阿鲸站在店门口念招聘启事', shot: '近景，AI 眼睛扫视，右上角飘「识别中」', dialog: '阿鲸：……招、招人？', mood: '好笑' },
-    { no: 2, beat: '第一个客人提出一个模糊要求', shot: '特写：阿鲸的处理器过载提示', dialog: '客人：就随便来点。阿鲸：随便……是哪种？', mood: '尴尬' },
+    { no: 1, beat: '阿鲸站在门口深呼吸，怀里抱着打印好的方案，纸角被风吹得直翻。', shot: '中景：门口逆光，她的影子被拉得很长', dialog: '阿鲸：根据我的计算，今天只需要 47 分钟。', mood: '自信又好笑' },
+    { no: 2, beat: '一上岗就出了岔子，她按流程念出第一条指令，对面的人一脸问号。', shot: '特写：她推了推工牌，屏幕弹出提示框', dialog: '阿鲸：请稍等，正在为您匹配最优解……匹配失败？', mood: '尴尬' },
+    { no: 3, beat: '局面越来越乱，她急得把方案翻到最后一页，发现上面只写着「随机应变」。', shot: '近景：稿纸被翻乱，旁边的人憋笑', dialog: '阿鲸：谁写的随机应变？哦，是我自己。', mood: '抓狂好笑' },
+    { no: 4, beat: '她放弃算法，用最笨的办法把事情一件件做完，反而把对方逗笑了。', shot: '全景：她蹲在地上收拾残局，抬头跟着笑', dialog: '阿鲸：算法没算到这个，但我算到了你会笑。', mood: '温暖' },
+    { no: 5, beat: '收尾时她悄悄把滑落的工牌扶正，上面多了一枚歪歪的贴纸。', shot: '特写：工牌上多出的贴纸，背景是暖黄的灯', dialog: '主管：明天还来吗？阿鲸：……来。', mood: '治愈' },
   ];
   return {
     outline: (parsed && Array.isArray(parsed.outline) && parsed.outline.length) ? parsed.outline : fallbackOutline,
@@ -437,10 +460,157 @@ async function outline(runtime, inputs, ideaObj) {
   };
 }
 
-/**
- * 推进一集：把产物写进 episodes/NNN.json。
- * 发布 = 只存档（publishedAt + 模拟 views + 前情 + 复盘），不触任何平台。
- */
+/** 分镜脚本（Tue 的稿）：把大纲/分镜初稿落成可直接拍的 8~12 个镜头。 */
+async function writeStoryboard(runtime, ep) {
+  const system = [
+    '你是《AI打工实录》的分镜师，只输出 JSON。',
+    '根据已定大纲与分镜初稿，写一版可直接拿去拍 / 生成的【分镜脚本】。',
+    '要求',
+    toneText(),
+    '- storyboard：8~12 个镜头，按时间顺序；每镜 {no, scene（对应第几幕/场景名）, shot（景别+机位/构图）, action（画面里发生什么，40~80 字，具体到动作和表情）, dialog（这镜台词/旁白，可空，标清谁说的）, gag（这镜的笑点或信息点，20 字内）, seconds（2~8 秒）}。',
+    '- 全片 120~180 秒；前 5 秒必须抓人（冲突/反差/怪画面），最后 5 秒必须暖或有余味。',
+    '- 阿鲸是主角；台词口语、有梗、短，别写成说明书。',
+    '只输出 JSON：{"storyboard":[...]}',
+  ].join('\n');
+  const user = `本集：${ep.title}\n主题：${ep.theme || ''}\n一句话：${ep.logline || ''}\n\n【大纲】\n${(ep.outline || []).map((x, i) => `${i + 1}. ${x}`).join('\n')}\n\n【分镜初稿】\n${JSON.stringify(ep.scenes || [], null, 2)}`;
+  let parsed = null;
+  try {
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 2600 });
+    parsed = parseModelJson(raw);
+  } catch { parsed = null; }
+  const fromModel = parsed && Array.isArray(parsed.storyboard) ? parsed.storyboard.filter((x) => x && typeof x === 'object') : [];
+  if (fromModel.length) return fromModel;
+  return (ep.scenes || []).map((s, i) => ({
+    no: i + 1,
+    scene: s.no || i + 1,
+    shot: s.shot || '中景',
+    action: s.beat || '',
+    dialog: s.dialog || '',
+    gag: s.mood || '',
+    seconds: 8,
+  }));
+}
+
+/** 画面清单（Wed 的稿）：每个镜头一条 AI 画面 prompt。 */
+async function writeAssets(runtime, ep) {
+  const bible = loadBible(runtime.config) || {};
+  const cast = (bible.characters || []).map((c) => `${c.name}（${c.trait || ''}）`).join('；');
+  const system = [
+    '你是《AI打工实录》的画面导演，只输出 JSON。',
+    '根据分镜脚本写一份 AI 画面生成清单。',
+    '要求',
+    toneText(),
+    `- 角色外观要统一：${cast || '阿鲸（AI 打工人，工牌），橘猫，主管'}。`,
+    '- assets：每个镜头一条 {no（对应分镜号）, prompt（中文画面描述：角色+动作+场景+构图+光线+风格，60~120 字）, negative（不要出现什么）, style（统一风格关键词）}。',
+    '- 风格统一：轻喜剧、暖色、干净、有生活气；不要把画面写成文字海报。',
+    '只输出 JSON：{"assets":[...]}',
+  ].join('\n');
+  const user = `本集：${ep.title}\n\n【分镜】\n${JSON.stringify(ep.drafts && ep.drafts.storyboard ? ep.drafts.storyboard : ep.scenes || [], null, 2)}`;
+  let parsed = null;
+  try {
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 2600 });
+    parsed = parseModelJson(raw);
+  } catch { parsed = null; }
+  const fromModel = parsed && Array.isArray(parsed.assets) ? parsed.assets.filter((x) => x && typeof x === 'object') : [];
+  if (fromModel.length) return fromModel;
+  const shots = (ep.drafts && ep.drafts.storyboard) || ep.scenes || [];
+  return shots.map((s, i) => ({
+    no: s.no || i + 1,
+    prompt: `${s.shot || '中景'}：${s.action || s.beat || ''}`,
+    negative: '多余手指、文字水印、血腥暴力',
+    style: '轻喜剧 暖色 扁平插画 干净背景',
+  }));
+}
+
+/** 配音稿（Thu 的稿）：逐镜台词/旁白 + 语气。 */
+async function writeVoice(runtime, ep) {
+  const system = [
+    '你是《AI打工实录》的配音导演，只输出 JSON。',
+    '根据分镜和台词，整理一份配音稿。',
+    '要求',
+    toneText(),
+    '- voiceover：10~20 句，{no（镜头号）, who（阿鲸/主管/旁白/其他角色）, line（口语台词，尽量短，8~24 字）, tone（语气，如：嘴硬、心虚、憋笑）}。',
+    '- 阿鲸的声音：年轻、嘴硬心软、语速偏快；旁白只留少量，不要喧宾夺主。',
+    '- 台词要有梗、能听懂，别书面语；不要负面、不要丧。',
+    '- notes：一句整体配音提示（30~60 字）。',
+    '只输出 JSON：{"voiceover":[...],"notes":"..."}',
+  ].join('\n');
+  const user = `本集：${ep.title}\n\n【分镜/场景】\n${JSON.stringify((ep.drafts && ep.drafts.storyboard) || ep.scenes || [], null, 2)}`;
+  let parsed = null;
+  try {
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 2000 });
+    parsed = parseModelJson(raw);
+  } catch { parsed = null; }
+  const fromModel = parsed && Array.isArray(parsed.voiceover) ? parsed.voiceover.filter((x) => x && typeof x === 'object') : [];
+  if (fromModel.length) {
+    return { voiceover: fromModel, notes: String((parsed && parsed.notes) || '') };
+  }
+  const lines = [];
+  for (const s of (ep.scenes || [])) {
+    const text = String(s.dialog || '').replace(/[A-Za-z]+：/g, '').trim();
+    if (text) lines.push({ no: s.no || lines.length + 1, who: '阿鲸', line: text.slice(0, 24), tone: '嘴硬、认真' });
+  }
+  return { voiceover: lines, notes: '语速偏快，笑点处别急着念完；结尾放软。' };
+}
+
+/** 精剪方案（Thu/Fri 的稿）：节奏、字幕金句、BGM 点。 */
+async function writeEdit(runtime, ep) {
+  const system = [
+    '你是《AI打工实录》的剪辑师，只输出 JSON。',
+    '根据分镜与配音稿，写一份精剪方案。',
+    '要求',
+    toneText(),
+    '- edit：{rhythm（剪辑节奏说明，40~80 字）, cuts（[{at（大致时间点，如 00:12）, note}]，3~6 条）, subtitles（5~8 条字幕金句/花字，短、有梗）, bgm（BGM 风格与音效点，一句）, hooks（2~3 个封面标题或开场钩子，短）}。',
+    '- 不要写成论文；每条都要能直接落地。',
+    '只输出 JSON：{"edit":{...}}',
+  ].join('\n');
+  const user = `本集：${ep.title}\n\n【分镜】\n${JSON.stringify((ep.drafts && ep.drafts.storyboard) || ep.scenes || [], null, 2)}\n\n【配音】\n${JSON.stringify((ep.drafts && ep.drafts.voiceover) || [], null, 2)}`;
+  let parsed = null;
+  try {
+    const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 2000 });
+    parsed = parseModelJson(raw);
+  } catch { parsed = null; }
+  const edit = parsed && parsed.edit && typeof parsed.edit === 'object' ? parsed.edit : null;
+  if (edit && (edit.rhythm || (Array.isArray(edit.subtitles) && edit.subtitles.length))) {
+    return {
+      rhythm: String(edit.rhythm || ''),
+      cuts: Array.isArray(edit.cuts) ? edit.cuts : [],
+      subtitles: Array.isArray(edit.subtitles) ? edit.subtitles : [],
+      bgm: String(edit.bgm || ''),
+      hooks: Array.isArray(edit.hooks) ? edit.hooks : [],
+    };
+  }
+  return {
+    rhythm: '前 5 秒快切抓人，中段用停顿放大尴尬，结尾放慢留暖。',
+    cuts: [{ at: '00:05', note: '开场冲突先给结果，再回放' }, { at: '01:20', note: '反转处留半秒静默' }],
+    subtitles: ['根据我的计算……', '随机应变？谁写的？', '算法没算到，但我算到你会笑'],
+    bgm: '轻快鼓点 + 结尾钢琴单音',
+    hooks: ['AI 打工人今天又翻车了', '她掏出一本《随机应变》'],
+  };
+}
+
+const DRAFT_STAGE_MAP = { storyboard: 'storyboard', generate: 'assets', voice: 'voiceover', edit: 'edit' };
+
+async function draftFor(runtime, ep, stage) {
+  if (stage === 'storyboard') return { storyboard: await writeStoryboard(runtime, ep) };
+  if (stage === 'generate') return { assets: await writeAssets(runtime, ep) };
+  if (stage === 'voice') {
+    const out = await writeVoice(runtime, ep);
+    return { voiceover: out.voiceover || [], voiceNotes: out.notes || '' };
+  }
+  if (stage === 'edit') return { edit: await writeEdit(runtime, ep) };
+  return {};
+}
+
+function hasDraft(ep, stage) {
+  if (!ep) return false;
+  if (stage === 'outline') return Array.isArray(ep.outline) && ep.outline.length > 0;
+  const key = DRAFT_STAGE_MAP[stage];
+  if (!key) return true;
+  const v = (ep.drafts || {})[key];
+  return Array.isArray(v) ? v.length > 0 : Boolean(v);
+}
+
 function advance(config, no, step, opts = {}) {
   const stage = STAGES.includes(step) ? step : 'idea';
   const ep = loadEpisode(config, no) || newEpisode(config, no);
@@ -453,6 +623,9 @@ function advance(config, no, step, opts = {}) {
   if (Array.isArray(opts.outline)) ep.outline = opts.outline;
   if (Array.isArray(opts.scenes)) ep.scenes = opts.scenes;
   if (opts.continuity) ep.continuity = opts.continuity;
+  if (opts.drafts && typeof opts.drafts === 'object') {
+    ep.drafts = { ...(ep.drafts || {}), ...opts.drafts };
+  }
   if (opts.blocked !== undefined) {
     ep.blocked = String(opts.blocked || '');
     if (ep.blocked && !opts.mood) ep.mood = '有点烦';
@@ -488,11 +661,19 @@ function advance(config, no, step, opts = {}) {
   }
   ep.progress = Math.max(0, Math.min(1, (idx + 1) / STAGES.length));
   const saved = saveEpisode(config, ep);
-  // 关键节点回写当天生活事件：她「做过的事」必须留档
   try {
     const life = require('./life');
+    const d = opts.drafts || {};
     if (stage === 'outline') {
       life.recordEvent(config, `第${ep.no}集大纲定了：${ep.title}`, new Date(), 'story');
+    } else if (Array.isArray(d.storyboard) && d.storyboard.length) {
+      life.recordEvent(config, `第${ep.no}集分镜写好了：${d.storyboard.length} 个镜头`, new Date(), 'story');
+    } else if (Array.isArray(d.assets) && d.assets.length) {
+      life.recordEvent(config, `第${ep.no}集画面清单写好了：${d.assets.length} 条 AI 画面提示`, new Date(), 'story');
+    } else if (Array.isArray(d.voiceover) && d.voiceover.length) {
+      life.recordEvent(config, `第${ep.no}集配音稿写好了：${d.voiceover.length} 句台词`, new Date(), 'story');
+    } else if (d.edit) {
+      life.recordEvent(config, `第${ep.no}集精剪方案写好了`, new Date(), 'story');
     } else if (stage === 'publish') {
       life.recordEvent(config, `发布了第${ep.no}集《${String(ep.title || '').replace(/^第\d+集·?/, '')}》，播放 ${ep.views}`, new Date(), 'story');
     } else if (stage === 'review') {
@@ -502,11 +683,10 @@ function advance(config, no, step, opts = {}) {
     } else if (stage === 'edit') {
       life.recordEvent(config, `第${ep.no}集在精剪对字幕，有点紧张`, new Date(), 'story');
     }
-  } catch { /* 生活模块不可用不影响存档 */ }
+  } catch { /* 生活模块不可用时只存档 */ }
   return saved;
 }
 
-/** 当前阶段对应的下一步（日程用）。 */
 function nextStage(ep) {
   if (!ep) return 'idea';
   const idx = STAGES.indexOf(ep.stage);
@@ -521,41 +701,72 @@ function nextStage(ep) {
  */
 async function tick(runtime, now = new Date(), opts = {}) {
   const config = runtime.config;
-  const wd = new Date(now).getDay();
-  const targets = { 1: 'outline', 2: 'storyboard', 3: 'generate', 4: 'edit', 5: 'review' };
-  const target = targets[wd];
+  const when = new Date(now);
+  const wd = when.getDay();
+  const fallbackTargets = { 1: 'outline', 2: 'storyboard', 3: 'generate', 4: 'edit', 5: 'review' };
+  // 先看她此刻真实日程在干什么：日程块带了 stage（写大纲/磨分镜/生成/配音/精剪/发布）
+  let target = opts.stage || null;
+  let fromBlock = false;
+  if (!target) {
+    try {
+      const life = require('./life');
+      const day = life.ensureDay(config, when);
+      const cur = life.currentBlock(day, when);
+      if (cur && cur.stage && STAGES.includes(cur.stage)) {
+        target = cur.stage;
+        fromBlock = true;
+      }
+    } catch { /* 日程读不到就走星期兜底 */ }
+  }
+  if (!target) {
+    // 没有日程块可依据时，才按星期兜底；而且只在白天干活，不在半夜偷偷写
+    const hour = when.getHours();
+    if (hour < 8 || hour >= 21) return { changed: false, reason: 'off_hours' };
+    target = fallbackTargets[wd];
+  }
   if (!target) return { changed: false, reason: 'weekend' };
+
   let ep = latestEpisode(config);
-  if (!ep || ep.stage === 'review') {
-    if (wd !== 1) return { changed: false, reason: 'no_active_episode' };
+  if (!ep || ep.stage === 'review' || ep.status === 'done') {
+    if (!['idea', 'outline'].includes(target)) return { changed: false, reason: 'no_active_episode' };
     const inputs = opts.inputs || await collectInputs(runtime);
     const ideaObj = await idea(runtime, inputs);
     const outlineObj = await outline(runtime, inputs, ideaObj);
     ep = advance(config, nextEpisodeNo(config), 'outline', {
-      title: ideaObj.title, logline: ideaObj.logline, theme: ideaObj.theme, tone: ideaObj.tone,
-      outline: outlineObj.outline, scenes: outlineObj.scenes, continuity: outlineObj.continuity,
+      title: ideaObj.title,
+      logline: ideaObj.logline,
+      theme: ideaObj.theme,
+      tone: ideaObj.tone,
+      outline: outlineObj.outline,
+      scenes: outlineObj.scenes,
+      continuity: outlineObj.continuity,
     });
-    return { changed: true, message: `新一集《${ideaObj.title}》大纲完成`, episode: ep.no };
+    return { changed: true, message: `新一集《${ideaObj.title}》开写了：大纲 + ${outlineObj.scenes.length} 场分镜初稿`, episode: ep.no };
   }
+
   const tIdx = STAGES.indexOf(target);
   let changed = false;
   let guard = 0;
-  while (guard < 3 && STAGES.indexOf(ep.stage) < tIdx) {
+  while (guard < STAGES.length && STAGES.indexOf(ep.stage) < tIdx) {
     guard += 1;
     const next = STAGES[STAGES.indexOf(ep.stage) + 1];
-    const opts = {};
-    if (next === 'publish') opts.mood = '又紧张又期待';
-    ep = advance(config, ep.no, next, opts);
+    const drafts = await draftFor(runtime, ep, next);
+    ep = advance(config, ep.no, next, { drafts });
     changed = true;
+  }
+  // 已经在目标阶段（比如上午写大纲、下午磨分镜，而分镜稿还没落盘）：补写这一阶段的稿
+  if (fromBlock && !hasDraft(ep, target) && DRAFT_STAGE_MAP[target]) {
+    const drafts = await draftFor(runtime, ep, target);
+    if (drafts && Object.keys(drafts).length) {
+      ep = advance(config, ep.no, target, { drafts });
+      changed = true;
+    }
   }
   return changed
     ? { changed: true, message: `第${ep.no}集推进到 ${STAGE_NAMES[ep.stage] || ep.stage}`, episode: ep.no }
     : { changed: false, reason: 'already_at_stage', stage: ep.stage };
 }
 
-/**
- * 立即开一集（首次启动/手动触发用）：collectInputs → idea → outline。
- */
 async function startEpisode(runtime) {
   const config = runtime.config;
   const inputs = await collectInputs(runtime);
@@ -598,6 +809,12 @@ module.exports = {
   newsForStory,
   idea,
   outline,
+  writeStoryboard,
+  writeAssets,
+  writeVoice,
+  writeEdit,
+  draftFor,
+  hasDraft,
   advance,
   nextStage,
   tick,

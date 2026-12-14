@@ -26,6 +26,29 @@ module.exports = function register(router) {
     return json(res, 200, { ok: true, episode, block: story.blockFor(runtime.config) });
   });
 
+  // 重写当前集的大纲/分镜（新提示词更详细；也方便手动补写）
+  router.post('/api/story/rewrite', async (runtime, req, res) => {
+    try {
+      const ep = story.latestEpisode(runtime.config);
+      if (!ep) return json(res, 400, { ok: false, error: '还没有开集' });
+      const inputs = await story.collectInputs(runtime);
+      const ideaObj = await story.idea(runtime, inputs);
+      const outlineObj = await story.outline(runtime, inputs, ideaObj);
+      const updated = story.advance(runtime.config, ep.no, ep.stage, {
+        title: ideaObj.title,
+        logline: ideaObj.logline,
+        theme: ideaObj.theme,
+        outline: outlineObj.outline,
+        scenes: outlineObj.scenes,
+        continuity: outlineObj.continuity,
+      });
+      return json(res, 200, { ok: true, episode: updated, block: story.blockFor(runtime.config) });
+    } catch (err) {
+      runtime.logger.warn('重写大纲失败：' + ((err && err.message) || 'unknown'));
+      return json(res, 500, { ok: false, error: '重写失败（模型或文件异常）' });
+    }
+  });
+
   router.get('/api/story/today', (runtime, req, res) => {
     return json(res, 200, {
       ok: true,

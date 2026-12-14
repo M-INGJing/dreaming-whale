@@ -122,16 +122,25 @@ test('tick：周一到周五把一集从大纲推到复盘', async () => {
     config,
     llm: {
       isMock: false,
-      complete: async ({ system }) => (String(system).includes('选题') ? ideaReply : outlineReply),
+      complete: async ({ system }) => {
+        const sys = String(system);
+        if (sys.includes('选题策划')) return ideaReply;
+        if (sys.includes('分镜脚本')) return JSON.stringify({ storyboard: [{ no: 1, scene: 1, shot: '中景', action: '阿鲸站在门口', dialog: '招人？', gag: '反差', seconds: 5 }] });
+        if (sys.includes('画面导演')) return JSON.stringify({ assets: [{ no: 1, prompt: '中景：阿鲸站在门口', negative: '', style: '暖色' }] });
+        if (sys.includes('配音导演')) return JSON.stringify({ voiceover: [{ no: 1, who: '阿鲸', line: '招人？', tone: '嘴硬' }], notes: '快' });
+        if (sys.includes('剪辑师')) return JSON.stringify({ edit: { rhythm: '快', cuts: [], subtitles: ['招人？'], bgm: '轻快', hooks: ['翻车'] } });
+        return outlineReply;
+      },
     },
   };
   const inputs = { bible: story.ensureBible(config), continuity: [], last: null, bilibili: [], chat: [], news: [], self: {} };
   const days = [
-    new Date(2026, 11, 7), // 周一
-    new Date(2026, 11, 8), // 周二
-    new Date(2026, 11, 9), // 周三
-    new Date(2026, 11, 10), // 周四
-    new Date(2026, 11, 11), // 周五
+    new Date(2026, 11, 7, 10, 0),  // 周一上午：写大纲
+    new Date(2026, 11, 8, 10, 0),  // 周二上午：生成（顺带补分镜）
+    new Date(2026, 11, 9, 15, 0),  // 周三下午：精剪（顺带补配音）
+    new Date(2026, 11, 10, 10, 0), // 周四上午：配音
+    new Date(2026, 11, 11, 15, 0), // 周五下午：发布
+    new Date(2026, 11, 11, 17, 0), // 周五傍晚：复盘
   ];
   const out1 = await story.tick(runtime, days[0], { inputs });
   assert.equal(out1.changed, true);
