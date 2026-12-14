@@ -386,7 +386,14 @@ function blockFor(config, now = new Date()) {
   let published = null;
   try {
     const ep = require('./story').latestEpisode(config);
-    if (ep && ep.publishedAt && String(ep.publishedAt).slice(0, 10) === day.date) published = ep;
+    // publishedAt 是 ISO(UTC)，day.date 是本地日期；凌晨发布时 UTC 日期会差一天，必须都按本地算
+    if (ep && ep.publishedAt) {
+      const pd = new Date(ep.publishedAt);
+      if (!Number.isNaN(pd.getTime())) {
+        const localDate = `${pd.getFullYear()}-${String(pd.getMonth() + 1).padStart(2, '0')}-${String(pd.getDate()).padStart(2, '0')}`;
+        if (localDate === day.date) published = ep;
+      }
+    }
   } catch { published = null; }
   if (cur) {
     const activity = published ? `第${published.no}集已经发布，正在看数据/复盘` : cur.activity;
@@ -455,7 +462,11 @@ function maybeMonthlySummary(config, day) {
     const lines = readLines(path.join(dirOf(config), `${month}.md`));
     let eps = [];
     try {
-      eps = require('./story').listEpisodes(config).filter((e) => String(e.publishedAt || '').startsWith(month));
+      eps = require('./story').listEpisodes(config).filter((e) => {
+      const d = new Date(e.publishedAt || '');
+      if (Number.isNaN(d.getTime())) return false;
+      return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}` === month;
+    });
     } catch { eps = []; }
     const out = [`# ${month} 月度归档`, '', `共记录 ${lines.length} 天。`];
     if (eps.length) {

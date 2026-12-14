@@ -28,6 +28,7 @@ function makeClient(url, {
   thinking = false,
   chatThinkingTokens = 2000,
   thinkingMaxTokens = 5000,
+  thinkingEffort = undefined,
   dataDir = null,
 } = {}) {
   const paths = { settingsFile: path.join(os.tmpdir(), 'whale-settings-none-' + Math.random() + '.json') };
@@ -45,6 +46,7 @@ function makeClient(url, {
         thinking,
         chatThinkingTokens,
         thinkingMaxTokens,
+        thinkingEffort,
       },
       provider: 'deepseek',
       paths,
@@ -291,6 +293,29 @@ test('开思考：reasoning_effort=low，聊天预算抬到 2000', () => {
   assert.equal(payload.reasoning_effort, 'low');
   assert.equal(payload.max_tokens, 2000);
   assert.equal('thinking' in payload, false, 'deepseek 开思考不用 thinking 对象');
+});
+
+test('思考强度可调：thinkingEffort=medium/high 覆盖 reasoning_effort', () => {
+  const m = payloadOf(makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: true, thinkingEffort: 'medium' }));
+  assert.equal(m.reasoning_effort, 'medium');
+  const h = payloadOf(makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: true, thinkingEffort: 'high', chatThinkingTokens: 4000 }));
+  assert.equal(h.reasoning_effort, 'high');
+  assert.equal(h.max_tokens, 4000, '开思考时预算抬到 chatThinkingTokens');
+  const bad = payloadOf(makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: true, thinkingEffort: 'extreme' }));
+  assert.equal(bad.reasoning_effort, 'low', '非法值回退能力表默认 low');
+  // 关思考时不受 effort 影响
+  const off = payloadOf(makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: false, thinkingEffort: 'high' }));
+  assert.deepEqual(off.thinking, { type: 'disabled' });
+  assert.equal('reasoning_effort' in off, false);
+});
+
+test('思考强度被拒时按 high → low → 不发 降级', () => {
+  const client = makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: true, thinkingEffort: 'high' });
+  const list = client._thinkingCandidates(client.thinkingPlan(), true);
+  assert.deepEqual(list.map((x) => x.reasoning_effort), ['high', 'low', undefined]);
+  const normal = makeClient('http://127.0.0.1:1', { maxTokens: 700, thinking: true });
+  const list2 = normal._thinkingCandidates(normal.thinkingPlan(), true);
+  assert.deepEqual(list2.map((x) => x.reasoning_effort), ['low', undefined], '默认 low 不多此一举');
 });
 
 test('gpt-5：用 max_completion_tokens、不带 temperature', () => {

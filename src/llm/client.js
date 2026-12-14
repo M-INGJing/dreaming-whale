@@ -302,6 +302,9 @@ class DeepSeekClient {
     this.thinking = rt.thinking === true;
     this.chatThinkingTokens = Number(ds.chatThinkingTokens) || 2000;
     this.thinkingMaxTokens = Number(ds.thinkingMaxTokens) || 5000;
+    // 思考强度：low / medium / high（默认走能力表的 low；config.deepseek.thinkingEffort 可提高）
+    const effort = String(ds.thinkingEffort || '').toLowerCase();
+    this.thinkingEffort = ['low', 'medium', 'high'].includes(effort) ? effort : '';
     this._caps = null;
     return this;
   }
@@ -356,7 +359,16 @@ class DeepSeekClient {
 
   /** 这个 provider|model 该怎么关 / 开思考 */
   thinkingPlan() {
-    return thinkingPlan(this.provider, this.model);
+    const plan = thinkingPlan(this.provider, this.model);
+    // 配置了思考强度时，覆盖能力表里的 reasoning_effort（仅对用 reasoning_effort 的模型生效）
+    if (this.thinkingEffort) {
+      plan.on = (plan.on || []).map((item) => (
+        item && typeof item === 'object' && 'reasoning_effort' in item
+          ? { ...item, reasoning_effort: this.thinkingEffort }
+          : item
+      ));
+    }
+    return plan;
   }
 
   /**
@@ -388,6 +400,13 @@ class DeepSeekClient {
     }
     if (modeOn || plan.canDisable !== false) {
       for (const item of (modeOn ? plan.on : plan.off) || []) push(item);
+      // 调高思考强度（medium/high）被服务端拒绝时，先退到 low，再退到什么都不发
+      if (modeOn) {
+        const first = (plan.on || [])[0];
+        if (first && first.reasoning_effort && first.reasoning_effort !== 'low') {
+          push({ ...first, reasoning_effort: 'low' });
+        }
+      }
     }
     push({});
     return list;

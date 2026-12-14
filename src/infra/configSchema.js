@@ -53,6 +53,7 @@ const FIELDS = {
   'deepseek.presencePenalty': { type: 'float', min: -2, max: 2 },
   // 通义千问是否先「思考」再回答：默认 false（快）；难问题想让它想一会儿就设 true。
   'deepseek.thinking': { type: 'bool' },
+  'deepseek.thinkingEffort': { type: 'enum', values: ['low', 'medium', 'high'] },
 
   // ---- 群聊 ----
   'group.requireAt': { type: 'bool' },
