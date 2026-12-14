@@ -170,3 +170,32 @@ test('blockFor 带上已写的稿件', () => {
   const line = story.blockFor(config);
   assert.match(line, /稿件：大纲\/分镜\/画面/);
 });
+
+test('大纲/分镜归一化：模型返回对象或数组也能用', async () => {
+  const config = tmpConfig();
+  const reply = JSON.stringify({
+    outline: [{ act: 1, scene: '清晨配送站', content: '阿鲸自信出发，结果卡进旋转门，主管默默帮它倒车。' }],
+    scenes: [{ no: 1, beat: '卡在旋转门', shot: '全景→中景', dialog: ['阿鲸：已规划最优路径。', '主管：最优路径不包括旋转门。'], mood: '轻快' }],
+    continuity: { callbacks: [], callbacksSet: [] },
+  });
+  const out = await story.outline({ config, llm: { complete: async () => reply } }, inputsFor(config), { title: '第2集' });
+  assert.equal(typeof out.outline[0], 'string');
+  assert.match(out.outline[0], /第1幕｜清晨配送站/);
+  assert.match(out.outline[0], /旋转门/);
+  assert.equal(typeof out.scenes[0].dialog, 'string');
+  assert.match(out.scenes[0].dialog, /阿鲸/);
+});
+
+test('重写当前集时选题按当前集数（不再算成下一集）', async () => {
+  const config = tmpConfig();
+  story.advance(config, 1, 'outline', { title: '第1集' });
+  story.advance(config, 1, 'publish');
+  story.advance(config, 1, 'review');
+  story.advance(config, 2, 'outline', { title: '第2集' });
+  let prompt = '';
+  const runtime = { config, llm: { complete: async ({ system, turns }) => { prompt = system + '\n' + ((turns || [])[0] || {}).content; return '{"title":"第2集·AI配送员","logline":"x","theme":"y"}'; } } };
+  const out = await story.idea(runtime, inputsFor(config), { no: 2 });
+  assert.equal(out.title, '第2集·AI配送员');
+  assert.match(prompt, /第 2 集/);
+  assert.doesNotMatch(prompt, /第 3 集/);
+});

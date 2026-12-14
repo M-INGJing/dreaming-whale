@@ -390,7 +390,8 @@ function toneText() {
 
 // ---------- 创作动作 ----------
 
-async function idea(runtime, inputs) {
+async function idea(runtime, inputs, opts = {}) {
+  const no = Number(opts && opts.no) > 0 ? Number(opts.no) : nextEpisodeNo(runtime.config);
   const system = [
     '你是《AI打工实录》的选题策划，只输出 JSON。',
     '每一集是一个单元剧：阿鲸去干一份新活/新兼职，AI 打工人视角，轻喜剧+治愈。',
@@ -402,13 +403,12 @@ async function idea(runtime, inputs) {
     '- hook：开场 30 秒抓人的画面或事件（30~60 字）；twist：中段最大反转或笑点（30~60 字）；ending：结尾暖点/回味（30~60 字）。',
     '只输出 JSON：{"title":"...","logline":"...","theme":"...","tone":"...","hook":"...","twist":"...","ending":"..."}',
   ].join('\n');
-  const user = `这次要写第 ${nextEpisodeNo(runtime.config)} 集\n\n` + inputsText(inputs);
+  const user = `这次要写第 ${no} 集\n\n` + inputsText(inputs);
   let parsed = null;
   try {
     const raw = await runtime.llm.complete({ system, turns: [{ role: 'user', content: user }], thinking: false, maxTokens: 900 });
     parsed = parseModelJson(raw);
   } catch { parsed = null; }
-  const no = nextEpisodeNo(runtime.config);
   const out = {
     title: (parsed && parsed.title) || `第${no}集·去当午夜便利店店员`,
     logline: (parsed && parsed.logline) || '阿鲸为了攒工分去便利店上夜班，结果遇上一位只买一颗糖的奇怪客人。',
@@ -419,6 +419,40 @@ async function idea(runtime, inputs) {
     ending: (parsed && parsed.ending) || '阿鲸把多送的那颗糖揣进兜里，工牌上多了一枚糖纸贴纸。',
   };
   return out;
+}
+
+/** 大纲条目归一化成字符串：模型可能返回 {act, scene, content} 这种对象。 */
+function normalizeOutline(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((item, i) => {
+    if (typeof item === 'string') return item.trim();
+    if (item && typeof item === 'object') {
+      const head = [item.act != null ? `第${item.act}幕` : `第${i + 1}幕`, item.scene || item.title || item.name || '']
+        .filter(Boolean).join('｜');
+      let body = item.content || item.text || item.summary || item.description || item.desc || '';
+      if (Array.isArray(body)) body = body.join('；');
+      if (!body) body = Object.values(item).filter((v) => typeof v === 'string').join('；');
+      return `${head}：${String(body || '').trim()}`;
+    }
+    return String(item || '').trim();
+  }).filter(Boolean);
+}
+
+/** 分镜归一化：dialog 可能是数组；缺字段补空串，避免下游按字符串处理时报错。 */
+function normalizeScenes(list) {
+  if (!Array.isArray(list)) return [];
+  return list.map((sc, i) => {
+    if (!sc || typeof sc !== 'object') return { no: i + 1, beat: String(sc || ''), shot: '', dialog: '', mood: '' };
+    const dialog = Array.isArray(sc.dialog) ? sc.dialog.join('\n') : String(sc.dialog || '');
+    return {
+      ...sc,
+      no: Number(sc.no) || i + 1,
+      beat: String(sc.beat || sc.action || ''),
+      shot: String(sc.shot || sc.camera || ''),
+      dialog,
+      mood: String(sc.mood || ''),
+    };
+  });
 }
 
 async function outline(runtime, inputs, ideaObj) {
@@ -453,9 +487,11 @@ async function outline(runtime, inputs, ideaObj) {
     { no: 4, beat: '她放弃算法，用最笨的办法把事情一件件做完，反而把对方逗笑了。', shot: '全景：她蹲在地上收拾残局，抬头跟着笑', dialog: '阿鲸：算法没算到这个，但我算到了你会笑。', mood: '温暖' },
     { no: 5, beat: '收尾时她悄悄把滑落的工牌扶正，上面多了一枚歪歪的贴纸。', shot: '特写：工牌上多出的贴纸，背景是暖黄的灯', dialog: '主管：明天还来吗？阿鲸：……来。', mood: '治愈' },
   ];
+  const realOutline = parsed && Array.isArray(parsed.outline) ? normalizeOutline(parsed.outline) : [];
+  const realScenes = parsed && Array.isArray(parsed.scenes) ? normalizeScenes(parsed.scenes) : [];
   return {
-    outline: (parsed && Array.isArray(parsed.outline) && parsed.outline.length) ? parsed.outline : fallbackOutline,
-    scenes: (parsed && Array.isArray(parsed.scenes) && parsed.scenes.length) ? parsed.scenes : fallbackScenes,
+    outline: realOutline.length ? realOutline : fallbackOutline,
+    scenes: realScenes.length ? realScenes : fallbackScenes,
     continuity: (parsed && parsed.continuity) || { callbacks: [], callbacksSet: [] },
   };
 }
@@ -815,6 +851,8 @@ module.exports = {
   writeEdit,
   draftFor,
   hasDraft,
+  normalizeOutline,
+  normalizeScenes,
   advance,
   nextStage,
   tick,

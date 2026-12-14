@@ -32,7 +32,7 @@ module.exports = function register(router) {
       const ep = story.latestEpisode(runtime.config);
       if (!ep) return json(res, 400, { ok: false, error: '还没有开集' });
       const inputs = await story.collectInputs(runtime);
-      const ideaObj = await story.idea(runtime, inputs);
+      const ideaObj = await story.idea(runtime, inputs, { no: ep.no });
       const outlineObj = await story.outline(runtime, inputs, ideaObj);
       const updated = story.advance(runtime.config, ep.no, ep.stage, {
         title: ideaObj.title,
