@@ -55,6 +55,23 @@ function defaultState() {
   };
 }
 
+// 「忘掉」墓碑：记住哪些话题被明确要求忘掉；recall/事件/摘要都按它屏蔽。
+// 结构：[{ text, terms, at }]；terms 为空时由 recall 现算。
+function normalizeForgotten(raw) {
+  const out = [];
+  for (const x of Array.isArray(raw) ? raw : []) {
+    const t = String((x && x.text) || x || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+    if (!t) continue;
+    if (out.some((e) => e.text === t)) continue;
+    out.push({
+      text: t,
+      terms: (Array.isArray(x && x.terms) ? x.terms : []).map((v) => String(v)).filter(Boolean).slice(0, 16),
+      at: Number(x && x.at) || 0,
+    });
+  }
+  return out.slice(-50);
+}
+
 function normalizeState(raw) {
   const base = defaultState();
   if (!raw || typeof raw !== 'object') return base;
@@ -180,6 +197,8 @@ class ChatStore {
         legacy: Boolean(meta.legacy),
         // 刚导入的旧 chat：sweep 当天不要立刻归档，否则用户刚看到「已导入」就找不到会话
         importedAt: Number(meta.importedAt) || 0,
+        // 明确要求忘掉的话题（墓碑）：原文/episode/事件/摘要都按它屏蔽
+        forgotten: normalizeForgotten(meta.forgotten),
       },
       messages: [],
       summary: null,
@@ -277,6 +296,7 @@ class ChatStore {
           toSeq: Number(e.toSeq) || 0,
           messageCount: Number(e.messageCount) || 0,
           at: Number(e.at) || 0,
+          derived: Boolean(e.derived),
         });
       } catch { /* 跳过坏行 */ }
     }
@@ -300,6 +320,7 @@ class ChatStore {
         messageCount: Number(entry.messageCount) || 0,
         at: Number(entry.at) || Date.now(),
       };
+      if (entry.derived) row.derived = true;
       if (!Array.isArray(chat.episodes)) chat.episodes = [];
       chat.episodes = chat.episodes.filter((e) => e.id !== row.id);
       chat.episodes.push(row);
@@ -362,6 +383,7 @@ class ChatStore {
         relations: [],
         legacy: Boolean(meta.legacy),
         importedAt: 0,
+        forgotten: [],
       },
       messages: [],
       summary: normalizeSummary(null, id),
@@ -625,6 +647,7 @@ class ChatStore {
         relations: chat.meta.relations || [],
         legacy: chat.meta.legacy,
         importedAt: chat.meta.importedAt || 0,
+        forgotten: chat.meta.forgotten || [],
       });
       chat.dirtyMeta = false;
     } catch (err) {

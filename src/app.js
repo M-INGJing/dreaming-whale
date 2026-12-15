@@ -176,7 +176,7 @@ function createRuntime({ root = path.resolve(__dirname, '..'), env = process.env
     store.startupRecovery({ llm: runtime.llm })
       .then((r) => {
         if (r && (r.episodesClosed || r.chats)) {
-          logger.info(`记忆启动恢复：${r.chats} 个聊天，补写 ${r.episodesClosed || 0} 个 episode`);
+          logger.info(`记忆启动恢复：${r.chats} 个聊天，补写 ${r.episodesClosed || 0} 个 episode，回填 ${r.episodesBackfilled || 0} 条档案`);
         }
       })
       .catch((err) => logger.warn('记忆启动恢复失败（不影响聊天）：' + describeError(err)));

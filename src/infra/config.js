@@ -386,6 +386,8 @@ const DEFAULT_CONFIG = {
     dialogueBudget: 5500,
     // 长期记忆回忆（旧对话原文 + 旧 episode）：从 recent 里划出的 token 数；0 = 关闭
     recallTokens: 800,
+    // 回忆扩词（同义/换说法）：默认关（代码内置默认保持旧行为）；config.json / config.example.json 已开
+    recallExpand: false,
   },
   // 微信桥接：account = 固定用哪个微信号（微信双开时必填）。启动器「微信桥接」页点账号卡会直接写这里，
   // 一般不用手改；留空 = 按「最近活跃」自动选（双开时可能选到大号）。

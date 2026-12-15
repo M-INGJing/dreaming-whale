@@ -229,12 +229,15 @@ class Store {
     try {
       // 已有卡就直接用，别在这里重复把 count 加一次（profile() 那步才算“聊过一次”）
       const card = this.chatStore.getCard(chat, entry.uid) || this.chatStore.ensurePerson(chat, entry.uid, entry.name);
-      const { facts } = extractor.extractSelfFacts(entry.text, { msgId: entry.id, now: entry.ts });
+      const { facts: rawFacts } = extractor.extractSelfFacts(entry.text, { msgId: entry.id, now: entry.ts });
+      const tomb = recallMod.forgottenEntries(chat);
+      const facts = tomb.length ? rawFacts.filter((f) => !recallMod.isForgotten(f && f.text, tomb)) : rawFacts;
       if (facts.length) {
         extractor.applyFacts(card, facts, { chatId: chat.chatId, now: entry.ts });
         // 人生事件：即时补一条事件卡
         for (const fact of facts) {
           if (!String(fact.key || '').startsWith('life:')) continue;
+          if (recallMod.isForgotten(entry.text, tomb)) continue;
           personCard.addEvent(card, {
             id: `evt_${entry.id}`,
             date: personCard.dateString(entry.ts),
@@ -267,7 +270,9 @@ class Store {
         }
         for (const [uid, list] of byUid) {
           const person = this.chatStore.getCard(chat, uid) || this.chatStore.ensurePerson(chat, uid, list[0].name);
-          extractor.applyFacts(person, list, { chatId: chat.chatId, now: entry.ts });
+          const tomb = recallMod.forgottenEntries(chat);
+          const keep = tomb.length ? list.filter((f) => !recallMod.isForgotten(f && f.text, tomb)) : list;
+          if (keep.length) extractor.applyFacts(person, keep, { chatId: chat.chatId, now: entry.ts });
           this.chatStore.saveCard(chat, person);
         }
         chat.meta.stats.userMessagesSinceExtract = 0;
@@ -352,9 +357,33 @@ class Store {
    * 估算偏保守（scale < 1）则多给一点窗口。不能直接改 this.plan，否则不同模型互相污染。
    */
   /**
+   * 回忆扩词（可选，异步）：把「换说法/代词」的话扩成同义词/别名再检索。
+   * 只对明确想旧事（还记得/上次/之前…）或当前句没有强词的消息调用一次模型；失败/超时静默退回词典。
+   */
+  async expandRecallQuery({ key = '', query = '', recentTexts = null, timeoutMs = 0, allowAny = false } = {}) {
+    if (!query || !this.llm || this.llm.isMock || typeof this.llm.complete !== 'function') return null;
+    const chat = this.chatStore.chats.get(String(key || ''));
+    if (!chat) return null;
+    const recentUser = Array.isArray(recentTexts)
+      ? recentTexts.filter(Boolean).slice(-2)
+      : chat.messages.filter((m) => m.role === 'user' && m.text).slice(-2).map((m) => m.text);
+    const analysis = recallMod.analyzeQuery(query, { recentTexts: recentUser });
+    if (analysis.skip) return null;
+    if (!allowAny && !analysis.force && analysis.strong.length) return null;
+    const out = await recallMod.expandQuery({
+      llm: this.llm, chatId: chat.chatId, query, recentTexts: recentUser, analysis, allowAny,
+      timeoutMs: timeoutMs || (LIMITS.recallExpandTimeoutMs || 1200),
+    });
+    if (this.logger && out && out.terms && out.terms.length) {
+      this.logger.info(`[memory] 回忆扩词（${out.source || 'lexicon'}${out.llm ? '+llm' : ''}，${out.elapsedMs || 0}ms）：` + out.terms.slice(0, 8).join('、'));
+    }
+    return out;
+  }
+
+  /**
    * 只读预览：某句话会从旧记录里翻出什么（调试/验收用，不压缩、不写盘）。
    */
-  recallPreview({ key = '', query = '', now = Date.now(), uid = '', name = '', budgetTokens = 0 } = {}) {
+  recallPreview({ key = '', query = '', now = Date.now(), uid = '', name = '', budgetTokens = 0, expansions = null } = {}) {
     const chat = this.chatStore.chats.get(String(key || ''));
     if (!chat) return null;
     const at = Number(now) || Date.now();
@@ -369,9 +398,11 @@ class Store {
     const budget = Math.max(0, Number(budgetTokens) || plan.recall || this.limits.recallTokens || LIMITS.recallTokens);
     const epId = chat.meta.episode && chat.meta.episode.id ? chat.meta.episode.id : '';
     const activeTopic = chat.meta.episode ? (chat.meta.episode.activeTopic || '') : '';
+    const forgotten = recallMod.forgottenEntries(chat);
     const recall = recallMod.buildRecallBlock({
       chat, query, recentTexts: recentUser, excludeSeqs,
-      excludeEpisodeIds: new Set(epId ? [epId] : []), now: at, budgetTokens: budget, activeTopic,
+      excludeEpisodeIds: new Set(epId ? [epId] : []), now: at, budgetTokens: budget, activeTopic, forgotten,
+      expansions,
     });
     let events = [];
     try {
@@ -379,30 +410,36 @@ class Store {
       events = retrieval.selectEvents(card, {
         query, recentTexts: recentUser, activeTopic, now: at, uid,
         topK: (plan.caps && plan.caps.events) || LIMITS.retrievalTopK,
-      }).map((e) => ({ title: e.title, date: e.date, score: e._score, expand: Boolean(e.expand) }));
+      }).filter((e) => !forgotten.length || !recallMod.isForgotten([e.title, e.summary, ...(e.keywords || [])].join(' '), forgotten))
+        .map((e) => ({ title: e.title, date: e.date, score: e._score, expand: Boolean(e.expand) }));
     } catch { events = []; }
     return {
       key: chat.chatId, query, budgetTokens: budget, planRecall: plan.recall || 0,
       block: recall.block, tokens: recall.tokens,
       episodes: recall.episodes, messages: recall.messages,
-      analysis: { force: recall.analysis.force, main: recall.analysis.main, skip: recall.analysis.skip },
+      analysis: {
+        force: recall.analysis.force, main: recall.analysis.main, skip: recall.analysis.skip,
+        strong: recall.analysis.strong || [], expansion: recall.analysis.expansion || [],
+        expansionSource: recall.analysis.expansionSource || '', fromRecent: Boolean(recall.analysis.fromRecent),
+      },
       events,
       recentCount: recent.messages.length,
       episodeArchive: (chat.episodes || []).length,
+      forgotten: forgotten.length,
       elapsedMs: recall.elapsedMs,
     };
   }
 
   buildContext({
     key, uid = '', name = '', query = '', now = null, isGroup = false, currentSeq = 0,
-    mentionedNames = [], relationsEnabled = undefined, tokenScale = 1,
+    mentionedNames = [], relationsEnabled = undefined, tokenScale = 1, recallExpansions = null,
   } = {}) {
     const chat = this.chatStore.ensureChat(key);
     const at = Number(now) || this._now();
     const factor = Number(tokenScale);
     const relationsOn = relationsEnabled === undefined ? this.limits.relationsEnabled : relationsEnabled === true;
     const plan = Number.isFinite(factor) && factor > 0 && factor !== 1
-      ? budgetPlan.planBudget(this.limits.dialogueBudget / factor, { relations: relationsOn })
+      ? budgetPlan.planBudget(this.limits.dialogueBudget / factor, { relations: relationsOn, recallTokens: this.limits.recallTokens })
       : this.plan;
     let card = this.chatStore.getCard(chat, uid);
     if (!card) card = this.chatStore.ensurePerson(chat, uid, name);
@@ -429,7 +466,8 @@ class Store {
       .filter((m) => m.role === 'user' && m.seq !== protectSeq && m.text)
       .slice(-2)
       .map((m) => m.text);
-    const events = retrieval.selectEvents(card, {
+    const forgotten = recallMod.forgottenEntries(chat);
+    let events = retrieval.selectEvents(card, {
       query,
       recentTexts: recentUser,
       activeTopic: chat.meta.episode ? chat.meta.episode.activeTopic : '',
@@ -437,6 +475,9 @@ class Store {
       uid,
       topK: plan.caps.events,
     });
+    if (forgotten.length) {
+      events = events.filter((ev) => !recallMod.isForgotten([ev.title, ev.summary, ...(ev.keywords || [])].join(' '), forgotten));
+    }
     // 长期记忆回忆：更早以前的原文 + episode 档案；只在 recallTokens > 0 时做，预算独立（plan.recall）
     let recall = { block: '', tokens: 0, episodes: [], messages: [], analysis: { force: false, main: [] }, elapsedMs: 0 };
     if (plan.recall > 0) {
@@ -453,15 +494,19 @@ class Store {
           now: at,
           budgetTokens: plan.recall,
           activeTopic: chat.meta.episode ? (chat.meta.episode.activeTopic || '') : '',
+          forgotten,
+          expansions: recallExpansions,
         });
       } catch (err) {
         if (this.logger) this.logger.warn('[memory] 回忆失败：' + describeError(err));
       }
     }
+    // 被「忘掉」的话题：摘要里踩到的句子整句删掉（原文/事件/episode 另由 recall/过滤处理）
+    const summaryText = forgotten.length ? recallMod.stripForgotten(chat.summary.text || '', forgotten) : (chat.summary.text || '');
     const block = format.buildMemoryBlock({
       card,
       events,
-      summary: chat.summary.text,
+      summary: summaryText,
       // 认识时间：优先人物卡 firstSeenAt（认识的是「这个人」），缺则会话 createdAt
       firstSeenAt: card.firstSeenAt,
       createdAt: chat.createdAt,
@@ -487,6 +532,10 @@ class Store {
         messages: recall.messages.length,
         tokens: recall.tokens,
         force: Boolean(recall.analysis && recall.analysis.force),
+        expansion: (recall.analysis && recall.analysis.expansion) || [],
+        expansionSource: (recall.analysis && recall.analysis.expansionSource) || '',
+        fromRecent: Boolean(recall.analysis && recall.analysis.fromRecent),
+        forgotten: forgotten.length,
         elapsedMs: recall.elapsedMs,
       },
       recall,
@@ -494,7 +543,8 @@ class Store {
       relationsTokens: relationCtx.tokens,
       relations: relationCtx.edges,
       mentions: relationCtx.mentions,
-      summary: chat.summary.text,
+      summary: summaryText,
+      forgotten: forgotten.length,
       recent: recent.messages,
       recentTokens: recent.tokens,
       summaryTokens: chat.summary.tokens,
@@ -608,15 +658,19 @@ class Store {
     if (!textValue) return activePreferenceTexts(card);
     const kind = ['fact', 'preference', 'promise', 'recent', 'taboo'].includes(raw.kind) ? raw.kind : (meta.kind || 'fact');
     const lastMsg = chat.messages[chat.messages.length - 1];
+    const pinned = meta.pinned === true;
     personCard.addPreference(card, {
       text: textValue,
       kind,
       confidence: Number.isFinite(Number(meta.confidence)) ? Number(meta.confidence) : importanceToConfidence(raw.importance || meta.importance),
       source: meta.source || (lastMsg && lastMsg.id) || '',
       explicit: meta.explicit !== false,
+      pinned,
     }, { chatId: chat.chatId, now: this._now() });
     if (kind === 'promise') personCard.addThread(card, { text: textValue }, { chatId: chat.chatId, now: this._now() });
     this.chatStore.saveCard(chat, card);
+    // 用户明确重新「记住」被忘掉的话题：解除墓碑，让旧原文重新可回忆
+    if (pinned) this._clearForgotten(chat, textValue);
     return activePreferenceTexts(card);
   }
 
@@ -624,14 +678,17 @@ class Store {
     const chat = this.chatStore.ensureChat(key);
     const card = this.chatStore.ensurePerson(chat, uid);
     const lastMsg = chat.messages[chat.messages.length - 1];
+    const pinnedText = trimText(textValue, 80);
     personCard.addPreference(card, {
-      text: trimText(textValue, 80),
+      text: pinnedText,
       kind: 'fact',
       confidence: 1,
       source: lastMsg && lastMsg.id,
       explicit: true,
+      pinned: true,
     }, { chatId: chat.chatId, now: this._now() });
     this.chatStore.saveCard(chat, card);
+    if (pinnedText) this._clearForgotten(chat, pinnedText);
     return activePreferenceTexts(card);
   }
 
@@ -640,7 +697,61 @@ class Store {
     const card = this.chatStore.ensurePerson(chat, uid);
     const removed = personCard.forget(card, needle, this._now());
     this.chatStore.saveCard(chat, card);
-    return { removed, notes: activePreferenceTexts(card) };
+    // 长期记忆闭环：不只在人物卡里删，还要给这个话题立墓碑，原文/episode/事件/摘要都不再翻出来
+    const entry = this._rememberForgotten(chat, needle);
+    let rawMatches = 0;
+    let episodeMatches = 0;
+    if (entry) {
+      const tomb = [entry];
+      rawMatches = chat.messages.filter((m) => m && m.text && recallMod.isForgotten(m.text, tomb)).length;
+      try {
+        episodeMatches = recallMod.episodeCandidates(chat)
+          .filter((ep) => recallMod.isForgotten([ep.title, ep.summary, ...(ep.keywords || [])].join(' '), tomb)).length;
+      } catch { episodeMatches = 0; }
+    }
+    return {
+      removed: removed + rawMatches + episodeMatches,
+      cardRemoved: removed,
+      rawMatches,
+      episodeMatches,
+      notes: activePreferenceTexts(card),
+      forgotten: (chat.meta.forgotten || []).length,
+    };
+  }
+
+  /** 立墓碑：记下「要忘掉什么」。同文本去重；最多 50 条。 */
+  _rememberForgotten(chat, needle) {
+    const textValue = trimText(needle, 40);
+    if (!textValue) return null;
+    const terms = recallMod.pickTombstoneTerms(textValue);
+    if (!terms.length) return null;
+    const list = Array.isArray(chat.meta.forgotten) ? chat.meta.forgotten : [];
+    const normalized = textValue.replace(/\s+/g, ' ');
+    const existing = list.find((e) => e && e.text === normalized);
+    if (existing) {
+      existing.terms = terms;
+      existing.at = this._now();
+      chat.meta.forgotten = list;
+      this.chatStore.saveMeta(chat, { immediate: true });
+      return existing;
+    }
+    const entry = { text: normalized, terms, at: this._now() };
+    chat.meta.forgotten = [...list, entry].slice(-50);
+    this.chatStore.saveMeta(chat, { immediate: true });
+    return entry;
+  }
+
+  /** 用户明确重新「记住」某话题：解除匹配的墓碑（只解除、不误伤别的墓碑）。 */
+  _clearForgotten(chat, textValue) {
+    const list = Array.isArray(chat.meta.forgotten) ? chat.meta.forgotten : [];
+    if (!list.length) return 0;
+    const kept = list.filter((e) => !recallMod.isForgotten(textValue, [e]));
+    const cleared = list.length - kept.length;
+    if (cleared) {
+      chat.meta.forgotten = kept;
+      this.chatStore.saveMeta(chat, { immediate: true });
+    }
+    return cleared;
   }
 
   touchNotes(key, uid, texts, now = null) {
@@ -843,6 +954,24 @@ class Store {
       if (idle) tasks.push(idle.then((r) => (r && r.closed ? 1 : 0)));
     }
     const closed = (await Promise.all(tasks)).reduce((a, b) => a + b, 0);
+    // 老数据没有 episodes.jsonl：从事件反推的旧 episode 也落一份档案，事件被淘汰后仍能按话题翻到。
+    // 只补档案里没有的 id；被「忘掉」的话题不补。
+    let backfilled = 0;
+    for (const chat of this.chatStore.chats.values()) {
+      try {
+        const have = new Set((chat.episodes || []).map((e) => e.id));
+        const tomb = recallMod.forgottenEntries(chat);
+        const derived = recallMod.episodeCandidates(chat)
+          .filter((ep) => ep && ep.id && ep.derived && !have.has(ep.id) && (ep.summary || ep.title))
+          .filter((ep) => !tomb.length || !recallMod.isForgotten([ep.title, ep.summary, ...(ep.keywords || [])].join(' '), tomb));
+        for (const ep of derived) {
+          const row = this.chatStore.appendEpisode(chat, { ...ep, derived: true });
+          if (row) backfilled += 1;
+        }
+      } catch (err) {
+        if (this.logger) this.logger.warn('episode 档案回填失败：' + describeError(err));
+      }
+    }
     for (const chat of this.chatStore.chats.values()) {
       const before = compression.recentTokens(chat, { currentSeq: 0 });
       if (before > this.plan.recent) {
@@ -861,7 +990,7 @@ class Store {
       }
     }
     this._syncSessions();
-    return { chats: this.chatStore.chats.size, episodesClosed: closed };
+    return { chats: this.chatStore.chats.size, episodesClosed: closed, episodesBackfilled: backfilled };
   }
 
   /** 每天一次：合并、过期、归档 */

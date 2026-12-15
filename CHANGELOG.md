@@ -32,6 +32,17 @@
 - 测试：新增 `tests/send-once.test.js`（5 项：键盘回车标记/unconfirmed、提前键盘不落兜底、UIA/OCR/后续键盘不重发、care 循环记账）、`tests/test_send_duplicate_guard.py`（3 项 AST 结构回归）；现有 bridge 相关测试保持通过。
 - 备注：UIA 树为什么没物化（08:34 那次重启时窗口还是 XDialog）属于另一类窗口状态/驱动问题，09:02:37 重启后 UIA 已恢复；发送层现在保证同类故障“宁可标未确认，也不再发第二遍”。
 
+### 改进 · 长期记忆第二轮：记忆卫生 + 记住/忘掉闭环 + 换说法扩词 + 档案回填
+
+- 现象：第一轮上线后真实记忆块 1,038 token 里 23 条偏好混着「是一个图片查看界面的截图」「当时正在吃炒饭」「问过鲸鲸…」等噪声、性格 12 条有 3 条颜文字同义重复；10 个换说法问法只翻到 4 个；「忘掉芒果」后原文/episode/事件/摘要还能翻出来；88 个老 episode 只有事件反推、没落盘档案。
+- 记忆卫生：`personCard.junkPrefReason` 过滤图片描述/一次性状态/互动记录/助手自己的事（展示、抽取写入、episode 写入、淘汰权重四处）；偏好按 `pinned → 置信度 → 最近提到` 排序并合并包含型重复；性格按话题标签 Jaccard>0.5 去重；`pinned`（手动「记住」/`remember`/`manualRemember`）置顶且不参与淘汰。真实记忆块 1,038→718 token、偏好 23→6、性格 12→9。
+- 记住/忘掉闭环：`removeNote` 除软删人物卡外，在 `chat.meta.forgotten` 立墓碑（≤50）；`recall`/事件/摘要/episode/后续抽取一起屏蔽（`stripForgotten` 整句删、raw-only 话题也能忘）；墓碑持久化、只影响当前 chat；重新「记住」解除同话题墓碑；`/api/care` 等不受影响。
+- 换说法扩词：`recall.js` 新增 18 组词典扩词（多规则轮流取词）+ 可选 LLM 扩词（`memory.recallExpand`：明确想旧事/无强词才调一次，1.2s 超时、30 分钟缓存、失败退回词典、泛词黑名单）；扩词权重 1.25、只靠扩词命中 ×0.82；「还记得吗」借最近两条 user 话题兜底；「哪天生/出生」不再用残留单字乱配。换说法评估 recall@3 10/10（不扩词基线 4/10）。
+- 档案回填：`startupRecovery()` 把老数据从 `evt_ep_*` 事件反推的 episode 补写进 `episodes.jsonl`（`derived:true`，跳过已有/被忘掉的）；真实数据 7 个聊天回填 151 条（shicm 86 条，档案 1→87），重启不重复。
+- 观测：`[memory] 回忆命中…扩词=…`、`[memory] 回忆扩词（lexicon/llm，Nms）`；`GET /api/memory/recall?expand=1` 只读验证换说法。
+- 配置：`memory.recallExpand`（代码内置默认 false 保持单测稳定；`config.json`/`config.example.json` 为 true）；`memory.recallTokens` 不变（0=关整层）。
+- 测试：新增 `tests/memory-upgrade2.test.js` 14 项（卫生/置顶/去重、忘掉闭环/持久化/跨 chat/episode 过滤、换说法评估、最近话题兜底、LLM 扩词缓存/超时/回退、Store/聊天端到端、档案回填）；全量 JS 1708 过 0 失败、Python 300 过；文档 `docs/长期记忆优化方案.md` §8、`docs/记忆系统.md` 已同步。
+
 ## 4.0.8
 
 ### 改进 · 人格一致性：她前后是同一个人（P0）

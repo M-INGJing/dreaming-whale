@@ -59,6 +59,9 @@ const LIMITS = Object.freeze({
   recallEpisodeMinScore: 0.3,
   recallHalfLifeDays: 30,
   recallEpisodeHalfLifeDays: 45,
+  // 回忆扩词（同义/换说法）：LLM 超时与最多返回词数
+  recallExpandTimeoutMs: 1200,
+  recallExpandMaxTerms: 12,
 
   // 原文 / 事件保留
   maxMessagesPerChat: 2000,

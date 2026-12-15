@@ -135,6 +135,7 @@ const FIELDS = {
   'memory.dialogueBudget': { type: 'int', min: 1000 },
   // 长期记忆回忆（旧对话原文/旧 episode）token 预算；0 = 关闭
   'memory.recallTokens': { type: 'int', min: 0, max: 2000 },
+  'memory.recallExpand': { type: 'bool' },
   'memory.maxSessions': { type: 'int', min: 1, max: 10000 },
   'memory.maxMessages': { type: 'int', min: 2, max: 2000 },
   'memory.maxNotesPerUser': { type: 'int', min: 0, max: 200 },

@@ -69,12 +69,13 @@
     "muteDefaultMinutes": 30
   },
   "memory": {
-    "_说明": "记忆规模：dialogueBudget=对话预算（不含 system prompt）；recallTokens=长期记忆回忆预算（从 recent 里划出的 token，0=关闭；旧对话原文+旧 episode 按话题翻出来）。maxSessions 等旧键运行时已忽略",
+    "_说明": "记忆规模：dialogueBudget=对话预算（不含 system prompt）；recallTokens=长期记忆回忆预算（从 recent 里划出的 token，0=关闭；旧对话原文+旧 episode 按话题翻出来）；recallExpand=回忆扩词（换说法/同义词；明确想旧事时调一次模型，超时/失败自动退回词典）。maxSessions 等旧键运行时已忽略",
     "dialogueBudget": 5500,
     "maxSessions": 200,
     "maxMessages": 400,
     "maxNotesPerUser": 6,
-    "recallTokens": 800
+    "recallTokens": 800,
+    "recallExpand": true
   },
   "admin": {
     "_说明": "魔咒：spell 填一段口令，主人私聊或群里发了它就能临时获得管理员权限；allowAll=true 时谁发都行；留空则关闭",

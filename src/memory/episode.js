@@ -13,6 +13,7 @@ const extractor = require('./extractor');
 const compression = require('./compression');
 const retrieval = require('./retrieval');
 const relations = require('./relations');
+const recallMod = require('./recall');
 const { personHash } = require('./hash');
 const { describeError } = require('../infra/errors');
 
@@ -121,8 +122,17 @@ async function closeEpisode({ chat, chatStore, llm = null, logger = null, now = 
     const allUids = speakers.map((s) => s.uid);
     const extracted = await extractor.extractEpisode({ messages, llm, speakers, logger, now });
     if (chat.deleted) return { closed: false, reason: 'deleted', episodeId: ep.id };
-    const summaryText = String(extracted.summary || '').replace(/\s+/g, ' ').trim().slice(0, 400)
+    // 被明确「忘掉」的话题：不写回事实/事件/thread/已解决项，摘要里踩到的句子整句删掉
+    const tomb = recallMod.forgottenEntries(chat);
+    if (tomb.length) {
+      extracted.facts = (extracted.facts || []).filter((f) => !recallMod.isForgotten((f && f.text) || '', tomb));
+      extracted.events = (extracted.events || []).filter((ev) => !recallMod.isForgotten([ev && ev.title, ev && ev.summary, ...((ev && ev.keywords) || [])].join(' '), tomb));
+      extracted.threads = (extracted.threads || []).filter((t) => !recallMod.isForgotten((t && t.text) || '', tomb));
+      extracted.resolved = (extracted.resolved || []).filter((r) => !recallMod.isForgotten((r && r.text) || '', tomb));
+    }
+    let summaryText = String(extracted.summary || '').replace(/\s+/g, ' ').trim().slice(0, 400)
       || extractor.extractiveSummary(messages, 200);
+    if (tomb.length) summaryText = recallMod.stripForgotten(summaryText, tomb) || '';
     const messageIds = messages.filter((m) => m.role === 'user').map((m) => m.id).slice(-40);
     let writtenEvents = 0;
     let writtenRelations = 0;
@@ -150,6 +160,8 @@ async function closeEpisode({ chat, chatStore, llm = null, logger = null, now = 
       const card = chatStore.ensurePerson(chat, speaker.uid, speaker.name);
       const personFacts = extracted.facts.filter((f) => !f.uid || f.uid === speaker.uid);
       for (const fact of personFacts) {
+        // 图片描述/一次性状态/互动记录不进「偏好」（事件仍会记）
+        if (personCard.junkPrefReason(fact && fact.text)) continue;
         personCard.addPreference(card, {
           text: fact.text,
           confidence: Math.min(0.9, Number(fact.confidence) || 0.7),
@@ -188,7 +200,8 @@ async function closeEpisode({ chat, chatStore, llm = null, logger = null, now = 
         writtenEvents += 1;
       }
       // 没有抽到具体事件：把整段 episode 压成一条，保证「这段事」不会消失
-      if (!personEvents.length) {
+      // （整个 episode 都是被忘掉的话题时不硬造事件）
+      if (!personEvents.length && !(tomb.length && !summaryText)) {
         personCard.addEvent(card, {
           id: `evt_${ep.id}_${personHash(speaker.uid).slice(0, 6)}`,
           date,

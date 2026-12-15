@@ -173,6 +173,8 @@ function normalizePreference(raw, now) {
     lastMentionedAt: Number(raw.lastMentionedAt) || 0,
     mentions: Math.max(0, Number(raw.mentions) || 0),
     legacy: Boolean(raw.legacy),
+    pinned: Boolean(raw.pinned),
+    explicit: Boolean(raw.explicit),
     superseded: Boolean(raw.superseded),
     deleted: Boolean(raw.deleted),
   };
@@ -302,6 +304,8 @@ function addPreference(card, entry, { chatId, now = Date.now() } = {}) {
   if (dup) {
     dup.confidence = Math.max(dup.confidence || 0, confidence);
     if (source && !dup.source) dup.source = source;
+    if (entry.pinned) dup.pinned = true;
+    if (entry.explicit) dup.explicit = true;
     dup.lastMentionedAt = at;
     dup.mentions = (dup.mentions || 0) + 1;
     card.updatedAt = at;
@@ -318,6 +322,8 @@ function addPreference(card, entry, { chatId, now = Date.now() } = {}) {
   if (near) {
     if (body.length > near.text.length) near.text = body;
     near.confidence = Math.max(near.confidence || 0, confidence);
+    if (entry.pinned) near.pinned = true;
+    if (entry.explicit) near.explicit = true;
     near.lastMentionedAt = at;
     near.mentions = (near.mentions || 0) + 1;
     card.updatedAt = at;
@@ -329,10 +335,15 @@ function addPreference(card, entry, { chatId, now = Date.now() } = {}) {
     key, text: body, kind: entry.kind || 'fact', confidence, source,
     createdAt: at, lastMentionedAt: at, mentions: 1, legacy: Boolean(entry.legacy),
   }, at);
-  // 用户明确纠正 / 手动记住：最高置信度
+  // 用户明确纠正 / 手动记住：最高置信度；手动「记住」的单独标 pinned（不参与淘汰）
   if (entry.explicit) item.confidence = 1;
+  if (entry.pinned) item.pinned = true;
   card.preferences.push(item);
-  evictOverflow(card.preferences, LIMITS.maxPreferencesPerPerson, at);
+  // 淘汰时垃圾条目（图片描述/一次性状态/互动记录）权重低，先走；耐久事实留得住
+  evictOverflow(card.preferences, LIMITS.maxPreferencesPerPerson, at, (p) => {
+    const base = (p.confidence || 0) * Math.pow(0.5, Math.max(0, at - (p.createdAt || at)) / (90 * DAY_MS));
+    return junkPrefReason(p.text) ? base * 0.15 : base;
+  });
   card.updatedAt = at;
   return item;
 }
@@ -511,6 +522,50 @@ function forget(card, needle, now = Date.now()) {
   return removed;
 }
 
+/* ------------------------------ 记忆卫生（长期记忆第二轮） ------------------------------ */
+
+// 图片/表情包识别出来的“描述”不是关于这个人的耐久事实，不该占偏好位
+const MEDIA_FACT = /^(?:是|这是|像)?(?:一个|一张|个|张)?(?:图片|照片|截图|截屏|表情包|画面|界面|聊天记录截图)|图片查看界面|聊天界面|表情包(?:的)?(?:画面|内容)|画面是|画面内容|截图中|截图上|照片里|图里是|图中是/;
+// 一次性的状态/行程，属于事件，不属于偏好
+const TRANSIENT_FACT = /当时正在|正躺着|正在吃|计划晚上|今晚在|今晚早|当晚|晚上出去|这顿吃|今天问过|那天正在|刚刚在|刚才在/;
+// “问过/注意到/质疑”是互动记录，不是关于 TA 的耐久事实
+const ASK_FACT = /问过|问了|问鲸鲸|问了你|问你|质疑|注意到/;
+
+/**
+ * 为什么这条偏好不该进「偏好」/不该展示：返回 '' 表示是耐久事实。
+ * 只用于展示与抽取写入拦截；不删已有数据（软过滤，审计还在）。
+ */
+function junkPrefReason(value) {
+  const s = text(value, 200);
+  if (!s) return 'empty';
+  if (MEDIA_FACT.test(s)) return 'media';
+  if (/^鲸鲸/.test(s)) return 'self'; // 关于助手自己的事，不属于 TA 的偏好
+  if (ASK_FACT.test(s)) return 'ask';
+  if (TRANSIENT_FACT.test(s)) return 'transient';
+  return '';
+}
+
+// 性格条目的“话题标签”：展示时用来合并同义重复（颜文字/语气/萌 三条只留一条）
+const TRAIT_TAGS = [
+  ['颜文字', /颜文字|表情符号|颜表情|语气词|语气软|语气活泼|卖萌|软萌|活泼/],
+  ['语气', /语气/],
+  ['表情包', /表情包/],
+  ['接梗', /接梗|吐槽|俏皮/],
+  ['语音', /语音/],
+  ['撒娇', /撒娇/],
+  ['催', /催|兑现|承诺/],
+  ['简短', /话少|简短|偏短|多问句|少展开|回复短/],
+  ['确认', /确认|试探|追问|笃定|聊天记录|记混/],
+  ['身份', /身份|记得自己|记得我/],
+];
+function traitTags(value) {
+  const s = text(value, 120);
+  if (!s) return [];
+  const out = [];
+  for (const [tag, re] of TRAIT_TAGS) if (re.test(s)) out.push(tag);
+  return out;
+}
+
 module.exports = {
   MemoryIsolationError,
   assertChat,
@@ -532,6 +587,8 @@ module.exports = {
   topicMatch,
   normalizeText: norm,
   dateString,
+  junkPrefReason,
+  traitTags,
 };
 
 /* ------------------------------ 内部工具 ------------------------------ */
@@ -545,6 +602,8 @@ function evictOverflow(list, cap, now, scoreFn = (x) => (x.confidence || 0) * Ma
       const item = list[i];
       // 已删除 / 已取代的先走，不占名额
       if (item.deleted || item.superseded) { victim = i; break; }
+      // 用户明确「记住」的 pinned 条目不参与淘汰（超出上限时宁可多留几条）
+      if (item.pinned) continue;
       const s = scoreFn(item);
       if (s < lowest) { lowest = s; victim = i; }
     }

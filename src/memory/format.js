@@ -224,6 +224,47 @@ function hardCut(body, limit, measure) {
   return chars.slice(0, lo).join('').replace(/[\s\u3000]+$/, '');
 }
 
+/* ------------------------------ 人物卡卫生（第二轮长期记忆） ------------------------------ */
+
+// 性格去重：按话题标签的 Jaccard 相似度合并同义重复（颜文字/语气/萌 三条只留一条）。
+// 短句/无标签的条目不参与（“话少”“嘴硬心软”这类各算各的），避免误伤。
+function dedupeTraits(list) {
+  const kept = [];
+  for (const item of list) {
+    const tags = personCard.traitTags(item && item.text);
+    if (tags.length >= 1) {
+      const dup = kept.some((k) => {
+        const kt = personCard.traitTags(k && k.text);
+        if (kt.length < 1) return false;
+        const inter = tags.filter((t) => kt.includes(t)).length;
+        const union = tags.length + kt.length - inter;
+        return union > 0 && inter / union > 0.5;
+      });
+      if (dup) continue;
+    }
+    kept.push(item);
+  }
+  return kept;
+}
+
+// 偏好去重：短的被长的包含（“喜欢听语音”/“喜欢听语音的”）只留排序靠前的那条；
+// 只做包含关系，不做相似度，避免把「偏好第0条 / 偏好第1条」这类不同条目误合并。
+function dedupePrefs(list) {
+  const kept = [];
+  for (const item of list) {
+    const n = personCard.normalizeText(item && item.text);
+    const dup = kept.some((k) => {
+      const kn = personCard.normalizeText(k && k.text);
+      if (!n || !kn || n.length < 4) return false;
+      if (Math.abs(kn.length - n.length) > 8) return false;
+      return kn.includes(n) || n.includes(kn);
+    });
+    if (dup) continue;
+    kept.push(item);
+  }
+  return kept;
+}
+
 /**
  * @param {{card?:object, events?:object[], summary?:string, now?:number, budget?:number, memoryBudget?:number, caps?:object}} input
  *   budget：这一块能用的 token 上限（默认 LIMITS.memoryTokens = 900）
@@ -245,11 +286,15 @@ function buildMemoryBlock({
   };
   if (!card) return '';
   const firstSeen = firstSeenLine(card.firstSeenAt || firstSeenAt, createdAt, now);
-  const traits = personCard.activeTraits(card)
-    .sort((a, b) => (b.confidence || 0) - (a.confidence || 0))
+  // 性格/偏好：去重 + 过滤图片描述/一次性状态/互动记录；手动「记住」的 pinned 排最前
+  const traits = dedupeTraits(personCard.activeTraits(card)
+    .sort((a, b) => (b.confidence || 0) - (a.confidence || 0)))
     .map((t) => clip(t.text, 40));
-  const prefs = personCard.activePreferences(card)
-    .sort((a, b) => (b.confidence || 0) - (a.confidence || 0))
+  const prefs = dedupePrefs(personCard.activePreferences(card)
+    .filter((p) => !personCard.junkPrefReason(p.text))
+    .sort((a, b) => (Number(Boolean(b.pinned)) - Number(Boolean(a.pinned)))
+      || ((b.confidence || 0) - (a.confidence || 0))
+      || ((b.lastMentionedAt || 0) - (a.lastMentionedAt || 0))))
     .map((p) => mentionSignal(clip(p.text, 40), p.mentions));
   const threads = personCard.openThreads(card)
     .sort((a, b) => (b.lastMentionedAt || 0) - (a.lastMentionedAt || 0))

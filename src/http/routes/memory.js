@@ -68,20 +68,36 @@ module.exports = function register(router) {
   registerReset('/api/memory/groups/reset', true);
 
   // 长期记忆回忆预览（只读）：/api/memory/recall?key=<chatId>&q=<这句话>
-  router.get('/api/memory/recall', (runtime, req, res) => {
+  router.get('/api/memory/recall', async (runtime, req, res) => {
     if (!isLoopbackRequest(req)) return json(res, 403, { ok: false, error: '回忆预览只允许本机访问' });
     try {
       const u = new URL(req.url, 'http://127.0.0.1');
       const key = u.searchParams.get('key') || '';
       const q = u.searchParams.get('q') || '';
       if (!key || !q) return json(res, 400, { ok: false, error: '需要 key 和 q' });
+      // expand=1：额外跑一次扩词（同义词/别名，词典 + LLM），用于验收换说法能不能翻到
+      let expansions = null;
+      if (u.searchParams.get('expand') === '1') {
+        try {
+          expansions = await runtime.store.expandRecallQuery({ key, query: q, allowAny: true });
+        } catch (err) {
+          runtime.logger.warn('回忆扩词失败：' + describeError(err));
+        }
+      }
       const out = runtime.store.recallPreview({
         key, query: q, now: Date.now(),
         uid: u.searchParams.get('uid') || '',
         name: u.searchParams.get('name') || '',
+        expansions,
       });
       if (!out) return json(res, 404, { ok: false, error: '没找到这个对话' });
-      return json(res, 200, { ok: true, ...out });
+      return json(res, 200, {
+        ok: true, ...out,
+        expand: expansions ? {
+          terms: expansions.terms || [], source: expansions.source || '', llm: Boolean(expansions.llm),
+          error: expansions.error || '', elapsedMs: expansions.elapsedMs || 0,
+        } : null,
+      });
     } catch (err) {
       runtime.logger.warn('回忆预览失败：' + describeError(err));
       return json(res, 500, { ok: false, error: '预览失败' });

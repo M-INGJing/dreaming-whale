@@ -1090,6 +1090,17 @@ class Bot {
     // _handleOnce，最后变成「这条不回话」。失败本身仍然要报 error。
     let mem;
     try {
+      // 长期记忆：换说法/代词 → 先扩词（可选，只在“明确想旧事”时花一次模型调用；超时/失败自动退回词典）
+      let recallExpansions = null;
+      const memCfg = this.config && this.config.memory;
+      if (memCfg && Number(memCfg.recallTokens) > 0 && memCfg.recallExpand === true) {
+        try {
+          const exp = await this.store.expandRecallQuery({ key, query: clean.text });
+          if (exp && exp.terms && exp.terms.length) recallExpansions = exp;
+        } catch (err) {
+          this.logger?.debug?.('[memory] 回忆扩词失败：' + describeError(err));
+        }
+      }
       mem = this.store.buildContext({
         key,
         uid: msg.senderId,
@@ -1100,11 +1111,13 @@ class Bot {
         mentionedNames,
         relationsEnabled: relationsOn,
         tokenScale: trimScale,
+        recallExpansions,
       });
       this._memoryErrorLogged = false;
       if (mem && mem.recallInfo && (mem.recallInfo.episodes || mem.recallInfo.messages)) {
         this.logger?.info?.('[memory] 回忆命中：episode ' + mem.recallInfo.episodes + ' 条 / 旧消息 ' + mem.recallInfo.messages + ' 条 / '
-          + mem.recallInfo.tokens + ' token / 明确想旧事=' + mem.recallInfo.force + ' / ' + mem.recallInfo.elapsedMs + 'ms');
+          + mem.recallInfo.tokens + ' token / 明确想旧事=' + mem.recallInfo.force + ' / 扩词='
+          + ((mem.recallInfo.expansion || []).slice(0, 6).join('、') || '无') + ' / ' + mem.recallInfo.elapsedMs + 'ms');
       }
     } catch (err) {
       if (this.logger) {
@@ -1725,7 +1738,7 @@ class Bot {
         const kind = /答应|明天|后天|下周|要记着|别忘|提醒/.test(command.arg)
           ? 'promise'
           : (/不喜欢|讨厌|别|怕|雷/.test(command.arg) ? 'taboo' : 'fact');
-        const notes = this.store.addNote(key, msg.senderId, command.arg, { kind, confidence: 1, explicit: true });
+        const notes = this.store.addNote(key, msg.senderId, command.arg, { kind, confidence: 1, explicit: true, pinned: true });
         return finish(`记住啦：${command.arg}。`);
       }
       case 'forget': {

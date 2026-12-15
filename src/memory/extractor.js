@@ -88,6 +88,8 @@ function applyFacts(card, facts, { chatId, now = Date.now() } = {}) {
   const written = [];
   for (const fact of facts || []) {
     try {
+      // 图片描述/一次性状态/互动记录/助手自己的事，不进 TA 的「偏好」（事件仍由 events 记录）
+      if (personCard.junkPrefReason(fact && fact.text)) continue;
       const item = personCard.addPreference(card, {
         text: fact.text,
         key: fact.key || '',
