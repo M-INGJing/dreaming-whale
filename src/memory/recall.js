@@ -44,6 +44,7 @@ const STOP_WORDS = [
   '去', '来', '到', '对', '想', '请', '帮', '帮我', '那', '哪', '平时',
   '第一次', '最早', '很久以前', '很早以前', '很久', '很早', '从前', '当初', '小时候', '那会儿', '那时候',
   '去年', '前年', '最近', '刚刚', '刚才', '前几天', '前两天', '昨天', '昨晚', '今天', '今早', '今晚', '这周', '本周',
+  '大前天', '前天', '上上周', '上周', '上个月', '上月', '这个月', '本月',
 ].sort((a, b) => b.length - a.length);
 
 function clip(value, max) {
@@ -214,6 +215,68 @@ function recencyBoost(ts, now, halfLifeDays) {
 const TEMPORAL_OLD = /(很早以前|很久以前|很久|很早|以前|从前|当初|最早|第一次|小时候|那会儿|那时候|去年|前年)/;
 const TEMPORAL_RECENT = /(上次|最近|刚刚|刚才|前几天|前两天|昨天|昨晚|今天|今早|今晚|这周|本周)/;
 
+// 精确时间窗口：问“上周/上个月/去年/昨天/今天…”时只翻那个窗口里的记录（窗口内没有就老实空）
+function startOfLocalDay(ts) {
+  const d = new Date(Number(ts) || Date.now());
+  return new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+}
+function timeRangeOf(value, now = Date.now()) {
+  const s = String(value == null ? '' : value);
+  const d = new Date(Number(now) || Date.now());
+  const today = startOfLocalDay(d.getTime());
+  const weekStart = today - ((d.getDay() + 6) % 7) * DAY_MS; // 周一为一周开始
+  const monthStart = new Date(d.getFullYear(), d.getMonth(), 1).getTime();
+  const nextMonth = new Date(d.getFullYear(), d.getMonth() + 1, 1).getTime();
+  const yearStart = new Date(d.getFullYear(), 0, 1).getTime();
+  const rules = [
+    ['大前天', today - 3 * DAY_MS, today - 2 * DAY_MS],
+    ['前天', today - 2 * DAY_MS, today - DAY_MS],
+    ['昨天', today - DAY_MS, today],
+    ['今天', today, today + DAY_MS],
+    ['上上周', weekStart - 14 * DAY_MS, weekStart - 7 * DAY_MS],
+    ['上周', weekStart - 7 * DAY_MS, weekStart],
+    ['这周', weekStart, weekStart + 7 * DAY_MS],
+    ['本周', weekStart, weekStart + 7 * DAY_MS],
+    ['上个月', new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), monthStart],
+    ['上月', new Date(d.getFullYear(), d.getMonth() - 1, 1).getTime(), monthStart],
+    ['这个月', monthStart, nextMonth],
+    ['本月', monthStart, nextMonth],
+    ['前年', new Date(d.getFullYear() - 2, 0, 1).getTime(), new Date(d.getFullYear() - 1, 0, 1).getTime()],
+    ['去年', new Date(d.getFullYear() - 1, 0, 1).getTime(), yearStart],
+  ];
+  for (const [label, from, to] of rules) {
+    if (s.includes(label)) return { label, from, to };
+  }
+  return null;
+}
+
+// 追问/指代：没有具体话题时借最近两条 user 消息的话题；有具体话题（“那狗呢”）时不借，免得被上一句带偏
+const FOLLOWUP_RE = /(?:它|他|她|这只|那只|这个|那个|这件|那件|这事|那事|上面|刚才说|你刚说|你说的那)|^(?:那|还有|然后|后来|那件事?|那个人?).{0,12}(?:呢|吗|怎么样|叫什么|是什么|后来)/;
+const GENERIC_MAIN = new Set([
+  '事', '事情', '东西', '名字', '叫', '叫啥', '叫什么', '怎么样', '如何', '然后', '后来', '上面', '刚才',
+  '那件', '这件', '这事', '那事', '话', '人', '那个', '这个',
+  '做', '做啥', '做什么', '干什么', '干', '干嘛', '干吗', '忙', '忙啥', '忙什么', '啥', '点啥', '去干嘛',
+]);
+const GENERIC_CHARS = new Set(['名', '字', '叫', '事', '情', '东', '西', '然', '后', '来', '上', '面', '话', '人', '啥', '哪', '怎', '么', '样', '干', '做', '忙', '点']);
+function isGenericMain(main) {
+  if (!main || !main.length) return true;
+  // 单字里有具体话题（“狗/猫/辣”）就不算泛泛问句，不能借上一句的话题
+  if (main.some((t) => t.length === 1 && !GENERIC_CHARS.has(t))) return false;
+  const strong = main.filter((t) => t.length >= 2);
+  if (strong.length) return strong.every((t) => GENERIC_MAIN.has(t));
+  return main.every((t) => GENERIC_CHARS.has(t));
+}
+
+/** 有具体话题时，把“叫什么/名字/然后”这类问句词从 main 里去掉：
+ *  “那只狗叫什么名字”→ main 只剩 狗，避免“名字/叫”把猫的旧话也匹配进来。 */
+function stripGenericMain(main) {
+  if (!main || !main.length) return main;
+  const hasTopic = main.some((t) => (t.length >= 2 ? !GENERIC_MAIN.has(t) : !GENERIC_CHARS.has(t)));
+  if (!hasTopic) return main;
+  const kept = main.filter((t) => (t.length >= 2 ? !GENERIC_MAIN.has(t) : !GENERIC_CHARS.has(t)));
+  return kept.length ? kept : main;
+}
+
 /**
  * 分析当前这句话要回忆什么。
  * - 明确的回忆信号（还记得/上次/之前/哪天生…）→ force，放宽阈值；
@@ -221,13 +284,20 @@ const TEMPORAL_RECENT = /(上次|最近|刚刚|刚才|前几天|前两天|昨天
  * - 同义/换说法：可用 expansions 注入同义词/别名（词典或 LLM 扩词）。
  * @returns {{force:boolean, main:string[], strong:string[], weights:Map<string,number>, skip:boolean, raw:string, fromRecent:boolean, expansion:string[], expansionStrong:string[], expansionSource:string}}
  */
-function analyzeQuery(text, { recentTexts = [], expansions = null, expansionSource = '' } = {}) {
+function analyzeQuery(text, { recentTexts = [], expansions = null, expansionSource = '', now = Date.now() } = {}) {
   const raw = String(text == null ? '' : text).trim();
-  const force = CUE_WORDS.some((w) => raw.includes(w));
-  const temporal = TEMPORAL_OLD.test(raw) ? 'old' : (TEMPORAL_RECENT.test(raw) ? 'recent' : 'any');
+  const timeRange = timeRangeOf(raw, now);
+  const followup = !CHITCHAT.test(raw) && FOLLOWUP_RE.test(raw);
+  const force = CUE_WORDS.some((w) => raw.includes(w)) || followup;
+  let temporal = TEMPORAL_OLD.test(raw) ? 'old' : (TEMPORAL_RECENT.test(raw) ? 'recent' : 'any');
+  if (timeRange) temporal = 'any'; // 精确时间窗口接管，不再做 30 天 old/recent 分侧
   const recentUser = (recentTexts || []).filter(Boolean).slice(-2);
   const recentCtx = contentTokens(recentUser.join(' '));
-  const main = contentTokens(raw);
+  // 追问兜底优先只看“上一句”：上一句有话题就借上一句；上一句是“今天好累啊”这种没话题的，才回退到最近两条
+  const latestCtx = contentTokens(recentUser.length ? recentUser[recentUser.length - 1] : '');
+  // “那狗呢/那只狗叫什么/那件事呢”：指代词头不参与匹配，否则 main 里会多出“那狗/那只/这周”把真话题挡住
+  const mainRaw = raw.replace(/(?:那|这)(?:只|个|件|条|位)/g, ' ').replace(/^(?:那|这)/, ' ');
+  const main = contentTokens(mainRaw);
   // “我是哪天生来着”“出生在哪个城市”：提示词本身就是话题（剔掉后只剩单字/空）→ 用词典扩词当 main，
   // 否则单字“生”会把所有带“生”的旧消息都翻出来。
   if (force && !main.filter((t) => t.length >= 2).length) {
@@ -239,24 +309,37 @@ function analyzeQuery(text, { recentTexts = [], expansions = null, expansionSour
       }
     }
   }
+  const genericMain = isGenericMain(main);
+  const rangeOnly = Boolean(timeRange) && genericMain; // “去年去了哪/上上周做了什么”：只按时间窗翻，不需要话题词
   const weights = new Map();
   let fromRecent = false;
-  // “你还记得吗”“那件事呢”这种没带话题词的：借最近两条 user 的话题（强词最多 6 个）
-  if (force && !main.filter((t) => t.length >= 2).length && recentCtx.length) {
-    const strongCtx = recentCtx.filter((t) => t.length >= 2);
-    const pick = (strongCtx.length ? strongCtx : recentCtx).slice(-6);
-    for (const t of pick) if (!main.includes(t)) main.push(t);
-    fromRecent = true;
+  // “你还记得吗/那件事呢/它叫什么名字”这种没带具体话题的：借最近两条 user 的话题（强词最多 6 个）；
+  // “那狗呢”带了具体话题“狗”，不借上一句的猫；有明确时间窗时也不借（别把最近的话题带进“上周”）。
+  if (force && !timeRange && genericMain) {
+    const ctxPool = latestCtx.length ? latestCtx : recentCtx;
+    if (ctxPool.length) {
+      const strongCtx = ctxPool.filter((t) => t.length >= 2);
+      const pick = (strongCtx.length ? strongCtx : ctxPool).slice(-6);
+      for (const t of pick) if (!main.includes(t)) main.push(t);
+      fromRecent = true;
+    }
   }
+  // 有具体话题时去掉泛问句词（“那狗叫什么名字”→ 只留 狗）；它叫什么名字（无话题）则保留，等 recent 兜底补话题
+  const cleanedMain = stripGenericMain(main);
+  main.length = 0;
+  main.push(...cleanedMain);
   for (const t of main) weights.set(t, Math.max(weights.get(t) || 0, t.length >= 2 ? 2.0 : 0.7));
   // 最近两条只做轻微消歧，权重远低于当前这句
   for (const t of recentCtx) if (!weights.has(t)) weights.set(t, t.length >= 2 ? 0.45 : 0.15);
   const strong = main.filter((t) => t.length >= 2);
+  // 时间窗查询：没强词（“昨天吃什么”）或只有泛词（“上上周做了什么/去年去了哪”）也要能翻；
+  // rangeOnly 时不看话题命中，窗口内都算候选。
+  const finalForce = force || rangeOnly || Boolean(timeRange && !strong.length);
   let skip = false;
   if (CHITCHAT.test(raw)) skip = true;
-  else if (!main.length) skip = true;
-  else if (!force && !strong.length) skip = true;
-  let out = { force, main, strong, weights, skip, raw, fromRecent, temporal, expansion: [], expansionStrong: [], expansionSource: '' };
+  else if (!main.length && !rangeOnly) skip = true;
+  else if (!finalForce && !strong.length) skip = true;
+  let out = { force: finalForce, cueForce: force, followup, rangeOnly, main, strong, weights, skip, raw, fromRecent, temporal, timeRange, expansion: [], expansionStrong: [], expansionSource: '' };
   if (!skip && expansions) {
     const terms = Array.isArray(expansions) ? expansions : (expansions.terms || []);
     out = applyExpansions(out, terms, expansionSource || (expansions && expansions.source) || 'external');
@@ -309,7 +392,7 @@ const EXPANSION_RULES = [
   [/身体|生病|医院|体检|复查|感冒|头疼|发烧|药/, ['身体', '生病', '医院', '体检', '复查', '感冒', '头疼', '发烧', '药']],
   [/答应|约定|承诺|约了|约好|见面|陪|计划|打算|周末/, ['答应', '约定', '承诺', '见面', '陪', '周末', '计划', '打算']],
   [/家人|妹妹|姐姐|哥哥|弟弟|妈妈|爸爸|父母|家里|亲戚/, ['家人', '妹妹', '妈妈', '爸爸', '父母', '家里', '亲戚']],
-  [/住在|住哪|住处|住址|城市|搬家|老家|小区|租房|室友|回家|住宅/, ['住', '家', '城市', '搬家', '老家', '小区', '租房', '室友']],
+  [/住在|住哪|住处|住址|城市|搬家|老家|小区|租房|室友|回家|住宅|新家|房子/, ['住', '家', '城市', '搬家', '搬', '新家', '房子', '老家', '小区', '租房', '室友']],
   [/吉他|乐器|音乐|歌|唱|练|乐队/, ['吉他', '乐器', '音乐', '歌', '唱', '乐队', '练']],
   [/出差|旅行|旅游|去哪|外地|办事|高铁|机票|成都/, ['出差', '旅行', '旅游', '成都', '高铁', '机票', '外地', '办事']],
   [/游戏|打游戏|开黑|副本|直播|LOL|玩什么|玩啥|在玩|去玩/, ['游戏', '玩', '开黑', '直播', 'LOL', '副本']],
@@ -512,6 +595,7 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
   const strong = (analysis.strong || []).filter((t) => t.length >= 2);
   const expStrong = (analysis.expansionStrong || []).filter((t) => t.length >= 2);
   const mainTokens = analysis.main || [];
+  const rangeOnly = Boolean(analysis.rangeOnly);
   const docs = [];
   for (let i = 0; i < messages.length; i += 1) {
     const m = messages[i];
@@ -529,7 +613,7 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
     const origHits = strong.length ? strongHits(dt, strong) : 0;
     const expHits = expStrong.length ? strongHits(dt, expStrong) : 0;
     const origAny = mainTokens.some((t) => dt.includes(t));
-    const gateOk = strong.length ? (origHits >= 1 || expHits >= 1) : (origAny || expHits >= 1);
+    const gateOk = rangeOnly || (strong.length ? (origHits >= 1 || expHits >= 1) : (origAny || expHits >= 1));
     if (!gateOk) continue;
     docs.push({ idx: i, m, seq: Number(m.seq) || 0, ts: Number(m.ts) || 0, text, dt, origHits, expHits, origAny });
   }
@@ -541,11 +625,13 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
   const scored = [];
   for (let i = 0; i < docs.length; i += 1) {
     const d = docs[i];
-    let relevance = Math.min(1, scores[i] / maxBm);
+    let relevance = rangeOnly ? 1 : Math.min(1, scores[i] / maxBm);
     // 只靠扩词命中（原查询强词没中）：折价，别把“同义词沾边”的旧话顶到真命中前面
-    const expansionOnly = strong.length ? (d.origHits < 1 && d.expHits >= 1) : (!d.origAny && d.expHits >= 1);
-    if (expansionOnly) relevance *= 0.82;
-    if (relevance < minRel) continue;
+    if (!rangeOnly) {
+      const expansionOnly = strong.length ? (d.origHits < 1 && d.expHits >= 1) : (!d.origAny && d.expHits >= 1);
+      if (expansionOnly) relevance *= 0.82;
+      if (relevance < minRel) continue;
+    }
     const temporal = analysis.temporal || 'any';
     const rec = temporal === 'old'
       ? 1 - recencyBoost(d.ts, now, 60)
@@ -561,7 +647,12 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
   // 时间意图：有“另一边”的候选时，只留用户问的那一侧（问“很早以前”不把最近的翻出来；问“上次/最近”不翻旧账）
   let pool = scored;
   const temporal = analysis.temporal || 'any';
-  if (temporal === 'old' || temporal === 'recent') {
+  if (analysis.timeRange && Number.isFinite(analysis.timeRange.from) && Number.isFinite(analysis.timeRange.to)) {
+    // 明确时间窗口（上周/上个月/去年/昨天/今天…）：只翻窗口里的；窗口里没有就返回空，不拿别的时段凑
+    const { from, to } = analysis.timeRange;
+    pool = scored.filter((c) => c.d.ts >= from && c.d.ts < to);
+    if (!pool.length) return [];
+  } else if (temporal === 'old' || temporal === 'recent') {
     const side = scored.filter((c) => {
       const age = Math.max(0, (now - c.d.ts) / DAY_MS);
       return temporal === 'old' ? age >= 30 : age <= 30;
@@ -583,6 +674,11 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
       if (!m || !m.text) continue;
       // 邻居如果已经属于 recent 窗口（或当前消息），不在“更早以前”里重复展示
       if (off !== 0 && excludeSeqs.has(Number(m.seq))) continue;
+      // 时间窗查询：邻居也必须在窗口里，别把“上周”的块里混进昨天/更早的消息
+      if (off !== 0 && analysis.timeRange && Number.isFinite(analysis.timeRange.from) && Number.isFinite(analysis.timeRange.to)) {
+        const mts = Number(m.ts) || 0;
+        if (mts < analysis.timeRange.from || mts >= analysis.timeRange.to) continue;
+      }
       const t = String(m.text || '').trim();
       if (off !== 0 && (isMedia(t) || t.length < 3 || /^（(?:已隐藏|图片|表情|语音)/.test(t))) continue;
       if (isForgotten(t, forgotten)) continue; // 邻居也不带出被忘掉的话题
@@ -682,6 +778,7 @@ function recallEpisodes(chat, { analysis, excludeIds = new Set(), now = Date.now
   const strong = (analysis.strong || []).filter((t) => t.length >= 2);
   const expStrong = (analysis.expansionStrong || []).filter((t) => t.length >= 2);
   const mainTokens = analysis.main || [];
+  const rangeOnly = Boolean(analysis.rangeOnly);
   const scored = [];
   for (let i = 0; i < entries.length; i += 1) {
     const ep = entries[i];
@@ -689,12 +786,14 @@ function recallEpisodes(chat, { analysis, excludeIds = new Set(), now = Date.now
     const origHits = strong.length ? strongHits(dt, strong) : 0;
     const expHits = expStrong.length ? strongHits(dt, expStrong) : 0;
     const origAny = mainTokens.some((t) => dt.includes(t));
-    const gateOk = strong.length ? (origHits >= 1 || expHits >= 1) : (origAny || expHits >= 1);
+    const gateOk = rangeOnly || (strong.length ? (origHits >= 1 || expHits >= 1) : (origAny || expHits >= 1));
     if (!gateOk) continue;
-    let rel = Math.min(1, bm[i] / maxBm);
-    const expansionOnly = strong.length ? (origHits < 1 && expHits >= 1) : (!origAny && expHits >= 1);
-    if (expansionOnly) rel *= 0.82;
-    if (rel < 0.2) continue;
+    let rel = rangeOnly ? 1 : Math.min(1, bm[i] / maxBm);
+    if (!rangeOnly) {
+      const expansionOnly = strong.length ? (origHits < 1 && expHits >= 1) : (!origAny && expHits >= 1);
+      if (expansionOnly) rel *= 0.82;
+      if (rel < 0.2) continue;
+    }
     const ts = Number(ep.at) || Date.parse(`${ep.date || ''}T00:00:00`) || 0;
     const temporal = analysis.temporal || 'any';
     const rec = ts
@@ -708,7 +807,11 @@ function recallEpisodes(chat, { analysis, excludeIds = new Set(), now = Date.now
   scored.sort((a, b) => b.score - a.score);
   let pool = scored;
   const temporal = analysis.temporal || 'any';
-  if (temporal === 'old' || temporal === 'recent') {
+  if (analysis.timeRange && Number.isFinite(analysis.timeRange.from) && Number.isFinite(analysis.timeRange.to)) {
+    const { from, to } = analysis.timeRange;
+    pool = scored.filter((c) => c.ts >= from && c.ts < to);
+    if (!pool.length) return [];
+  } else if (temporal === 'old' || temporal === 'recent') {
     const side = scored.filter((c) => {
       const age = Math.max(0, (now - c.ts) / DAY_MS);
       return temporal === 'old' ? age >= 30 : age <= 30;
@@ -750,7 +853,7 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
     const msgMap = new Map();
     const epMap = new Map();
     for (const part of parts) {
-      let pa = analyzeQuery(part, { recentTexts: ctx });
+      let pa = analyzeQuery(part, { recentTexts: ctx, now });
       if (pa.skip) continue;
       const lex = lexiconExpansions(part, { fromRecent: pa.fromRecent, recentTexts: ctx });
       // 多话题：LLM 扩词是整句的（猫/吃/生日混在一起）。有词典扩词的子话题只取和它词面相关的
@@ -786,6 +889,8 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
       force: analyses.some((a) => a.force),
       main: mergeUniq('main'), strong: mergeUniq('strong'), weights: analyses[0].weights,
       skip: false, raw: String(query == null ? '' : query), fromRecent: analyses.some((a) => a.fromRecent), temporal,
+      followup: analyses.some((a) => a.followup), rangeOnly: analyses.some((a) => a.rangeOnly),
+      timeRange: analyses.map((a) => a.timeRange).find(Boolean) || null,
       expansion: mergeUniq('expansion'), expansionStrong: mergeUniq('expansionStrong'),
       expansionSource: analyses.map((a) => a.expansionSource).find(Boolean) || '',
       multiTopic: parts,
@@ -793,7 +898,7 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
     episodes = [...epMap.values()].sort((a, b) => b.score - a.score).slice(0, Math.max(2, LIMITS.recallEpisodeTopK || 2));
     messages = [...msgMap.values()].sort((a, b) => b.score - a.score).slice(0, 5).sort((a, b) => a.ts - b.ts);
   } else {
-    analysis = analyzeQuery(query, { recentTexts: ctx });
+    analysis = analyzeQuery(query, { recentTexts: ctx, now });
     const baseEmpty = { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: 0 };
     if (analysis.skip) return baseEmpty;
     // 词典扩词（零延迟）；外部（LLM/调用方）扩词再合并进来
@@ -842,7 +947,8 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
       force: analysis.force, main: analysis.main, skip: false, strong: analysis.strong,
       expansion: analysis.expansion, expansionSource: analysis.expansionSource,
       expansionStrong: analysis.expansionStrong, fromRecent: analysis.fromRecent,
-      temporal: analysis.temporal || 'any', multiTopic: analysis.multiTopic || [],
+      temporal: analysis.temporal || 'any', followup: Boolean(analysis.followup), rangeOnly: Boolean(analysis.rangeOnly),
+      timeRange: analysis.timeRange || null, multiTopic: analysis.multiTopic || [],
     },
     elapsedMs: Date.now() - started,
   };
@@ -857,6 +963,7 @@ module.exports = {
   contentTokens,
   isMedia,
   analyzeQuery,
+  timeRangeOf,
   splitQueryParts,
   applyExpansions,
   lexiconExpansions,

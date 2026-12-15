@@ -1120,6 +1120,8 @@ class Bot {
           + ((mem.recallInfo.expansion || []).slice(0, 6).join('、') || '无')
           + ((mem.recallInfo.multiTopic || []).length ? ' / 多话题=' + mem.recallInfo.multiTopic.length : '')
           + (mem.recallInfo.temporal && mem.recallInfo.temporal !== 'any' ? ' / 时间=' + mem.recallInfo.temporal : '')
+          + (mem.recallInfo.timeRange && mem.recallInfo.timeRange.label ? ' / 时间窗=' + mem.recallInfo.timeRange.label : '')
+          + (mem.recallInfo.followup ? ' / 追问' : '')
           + ' / ' + mem.recallInfo.elapsedMs + 'ms');
       }
     } catch (err) {

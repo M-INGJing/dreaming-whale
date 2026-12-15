@@ -367,7 +367,7 @@ class Store {
     const recentUser = Array.isArray(recentTexts)
       ? recentTexts.filter(Boolean).slice(-2)
       : chat.messages.filter((m) => m.role === 'user' && m.text).slice(-2).map((m) => m.text);
-    const analysis = recallMod.analyzeQuery(query, { recentTexts: recentUser });
+    const analysis = recallMod.analyzeQuery(query, { recentTexts: recentUser, now: this._now() });
     if (analysis.skip) return null;
     if (!allowAny && !analysis.force && analysis.strong.length) return null;
     const out = await recallMod.expandQuery({
@@ -395,7 +395,9 @@ class Store {
       maxCount: plan.recentCount || LIMITS.recentMessages,
     });
     const excludeSeqs = new Set(recent.messages.map((m) => Number(m.seq)));
-    const recentUser = chat.messages.filter((m) => m.role === 'user' && m.text).slice(-2).map((m) => m.text);
+    let recentUser = chat.messages.filter((m) => m.role === 'user' && m.text).slice(-2).map((m) => m.text);
+    // 预览时如果当前这句已经写进 chat 了（测试/回放），别把它自己当“上一句话题”
+    if (recentUser.length && String(recentUser[recentUser.length - 1]).trim() === String(query || '').trim()) recentUser = recentUser.slice(0, -1);
     const budget = Math.max(0, Number(budgetTokens) || plan.recall || this.limits.recallTokens || LIMITS.recallTokens);
     const epId = chat.meta.episode && chat.meta.episode.id ? chat.meta.episode.id : '';
     const activeTopic = chat.meta.episode ? (chat.meta.episode.activeTopic || '') : '';
@@ -422,7 +424,9 @@ class Store {
         force: recall.analysis.force, main: recall.analysis.main, skip: recall.analysis.skip,
         strong: recall.analysis.strong || [], expansion: recall.analysis.expansion || [],
         expansionSource: recall.analysis.expansionSource || '', fromRecent: Boolean(recall.analysis.fromRecent),
-        temporal: recall.analysis.temporal || 'any', multiTopic: recall.analysis.multiTopic || [],
+        temporal: recall.analysis.temporal || 'any', followup: Boolean(recall.analysis.followup),
+        rangeOnly: Boolean(recall.analysis.rangeOnly),
+        timeRange: recall.analysis.timeRange || null, multiTopic: recall.analysis.multiTopic || [],
       },
       events,
       recentCount: recent.messages.length,
@@ -538,6 +542,9 @@ class Store {
         expansionSource: (recall.analysis && recall.analysis.expansionSource) || '',
         fromRecent: Boolean(recall.analysis && recall.analysis.fromRecent),
         temporal: (recall.analysis && recall.analysis.temporal) || 'any',
+        followup: Boolean(recall.analysis && recall.analysis.followup),
+        rangeOnly: Boolean(recall.analysis && recall.analysis.rangeOnly),
+        timeRange: (recall.analysis && recall.analysis.timeRange) || null,
         multiTopic: (recall.analysis && recall.analysis.multiTopic) || [],
         forgotten: forgotten.length,
         elapsedMs: recall.elapsedMs,
