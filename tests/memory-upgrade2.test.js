@@ -348,6 +348,9 @@ const PARAPHRASE_FACTS = [
   { text: '我周末答应了陪朋友去医院复查', q: '我之前约了谁见面来着', target: '医院' },
   { text: '我最喜欢的水果是芒果', q: '我平时爱吃点什么来着', target: '芒果' },
   { text: '我妹妹今年考上了大学', q: '我家里人升学的事我还记得', target: '妹妹' },
+  { text: '我每天早上都要喝一杯冰美式', q: '你还记得我爱喝什么吗', target: '冰美式' },
+  { text: '我养了一只玄凤鹦鹉叫啾啾', q: '你还记得我那只宠物叫什么吗', target: '啾啾' },
+  { text: '我周末喜欢去爬山锻炼', q: '我平时做什么运动来着', target: '爬山' },
 ];
 
 function paraphraseChat() {
@@ -361,7 +364,7 @@ function paraphraseChat() {
   return plainChat(msgs);
 }
 
-test('换说法评估：词典扩词把 10 个换说法问法翻出来（recall@3 ≥ 80%，实际应 100%）', () => {
+test('换说法评估：词典扩词把 13 个换说法问法翻出来（recall@3 ≥ 80%，实际应 100%）', () => {
   const chat = paraphraseChat();
   let hit = 0;
   const misses = [];

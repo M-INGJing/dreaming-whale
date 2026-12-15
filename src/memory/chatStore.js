@@ -66,6 +66,7 @@ function normalizeForgotten(raw) {
     out.push({
       text: t,
       terms: (Array.isArray(x && x.terms) ? x.terms : []).map((v) => String(v)).filter(Boolean).slice(0, 16),
+      preds: (Array.isArray(x && x.preds) ? x.preds : []).map((v) => String(v)).filter(Boolean).slice(0, 8),
       at: Number(x && x.at) || 0,
     });
   }

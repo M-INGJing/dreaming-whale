@@ -422,6 +422,7 @@ class Store {
         force: recall.analysis.force, main: recall.analysis.main, skip: recall.analysis.skip,
         strong: recall.analysis.strong || [], expansion: recall.analysis.expansion || [],
         expansionSource: recall.analysis.expansionSource || '', fromRecent: Boolean(recall.analysis.fromRecent),
+        temporal: recall.analysis.temporal || 'any', multiTopic: recall.analysis.multiTopic || [],
       },
       events,
       recentCount: recent.messages.length,
@@ -536,6 +537,8 @@ class Store {
         expansion: (recall.analysis && recall.analysis.expansion) || [],
         expansionSource: (recall.analysis && recall.analysis.expansionSource) || '',
         fromRecent: Boolean(recall.analysis && recall.analysis.fromRecent),
+        temporal: (recall.analysis && recall.analysis.temporal) || 'any',
+        multiTopic: (recall.analysis && recall.analysis.multiTopic) || [],
         forgotten: forgotten.length,
         elapsedMs: recall.elapsedMs,
       },
@@ -696,10 +699,25 @@ class Store {
   removeNote(key, uid, needle) {
     const chat = this.chatStore.ensureChat(key);
     const card = this.chatStore.ensurePerson(chat, uid);
-    const removed = personCard.forget(card, needle, this._now());
-    this.chatStore.saveCard(chat, card);
-    // 长期记忆闭环：不只在人物卡里删，还要给这个话题立墓碑，原文/episode/事件/摘要都不再翻出来
+    const at = this._now();
+    // 先立墓碑（谓词感知：忘掉“我喜欢芒果”只藏“喜欢+芒果”，不会误伤“芒果过敏”）
     const entry = this._rememberForgotten(chat, needle);
+    let removed = personCard.forget(card, needle, at);
+    // 人物卡再按墓碑语义扫一遍：句面不完全包含（“我最喜欢的水果是芒果” vs “我喜欢芒果”）也能删到
+    if (entry) {
+      for (const list of [card.traits, card.preferences, card.events, card.threads]) {
+        for (const item of Array.isArray(list) ? list : []) {
+          if (!item || item.deleted) continue;
+          const body = [item.text, item.title, item.summary, ...(item.keywords || [])].filter(Boolean).join(' ');
+          if (!recallMod.isForgotten(body, [entry])) continue;
+          item.deleted = true;
+          item.deletedAt = at;
+          removed += 1;
+        }
+      }
+    }
+    this.chatStore.saveCard(chat, card);
+    // 长期记忆闭环：原文/episode 命中计数（raw-only 话题也能算“忘掉了”）
     let rawMatches = 0;
     let episodeMatches = 0;
     if (entry) {
@@ -724,19 +742,21 @@ class Store {
   _rememberForgotten(chat, needle) {
     const textValue = trimText(needle, 40);
     if (!textValue) return null;
-    const terms = recallMod.pickTombstoneTerms(textValue);
-    if (!terms.length) return null;
+    const preds = recallMod.pickPredicates(textValue);
+    const terms = recallMod.stripPredicateTerms(recallMod.pickTombstoneTerms(textValue));
+    if (!terms.length && !preds.length) return null;
     const list = Array.isArray(chat.meta.forgotten) ? chat.meta.forgotten : [];
     const normalized = textValue.replace(/\s+/g, ' ');
     const existing = list.find((e) => e && e.text === normalized);
     if (existing) {
       existing.terms = terms;
+      existing.preds = preds;
       existing.at = this._now();
       chat.meta.forgotten = list;
       this.chatStore.saveMeta(chat, { immediate: true });
       return existing;
     }
-    const entry = { text: normalized, terms, at: this._now() };
+    const entry = { text: normalized, terms, preds, at: this._now() };
     chat.meta.forgotten = [...list, entry].slice(-50);
     this.chatStore.saveMeta(chat, { immediate: true });
     return entry;

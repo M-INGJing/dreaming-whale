@@ -1117,7 +1117,10 @@ class Bot {
       if (mem && mem.recallInfo && (mem.recallInfo.episodes || mem.recallInfo.messages)) {
         this.logger?.info?.('[memory] 回忆命中：episode ' + mem.recallInfo.episodes + ' 条 / 旧消息 ' + mem.recallInfo.messages + ' 条 / '
           + mem.recallInfo.tokens + ' token / 明确想旧事=' + mem.recallInfo.force + ' / 扩词='
-          + ((mem.recallInfo.expansion || []).slice(0, 6).join('、') || '无') + ' / ' + mem.recallInfo.elapsedMs + 'ms');
+          + ((mem.recallInfo.expansion || []).slice(0, 6).join('、') || '无')
+          + ((mem.recallInfo.multiTopic || []).length ? ' / 多话题=' + mem.recallInfo.multiTopic.length : '')
+          + (mem.recallInfo.temporal && mem.recallInfo.temporal !== 'any' ? ' / 时间=' + mem.recallInfo.temporal : '')
+          + ' / ' + mem.recallInfo.elapsedMs + 'ms');
       }
     } catch (err) {
       if (this.logger) {

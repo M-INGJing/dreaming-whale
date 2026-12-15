@@ -41,7 +41,9 @@ const STOP_WORDS = [
   '你', '我', '他', '她', '它', '们', '的', '了', '吗', '呢', '啊', '呀', '吧', '哦', '嗯', '哈', '啦', '嘛', '着', '过',
   '得', '地', '是', '在', '有', '就', '不', '也', '都', '还', '这', '那', '个', '和', '与', '跟', '把', '被', '给', '让',
   '说', '问', '聊', '提', '要', '会', '能', '很', '太', '真', '才', '又', '再', '只', '更', '最', '别', '没', '好',
-  '去', '来', '到', '对', '想', '请', '帮', '帮我', '那', '哪',
+  '去', '来', '到', '对', '想', '请', '帮', '帮我', '那', '哪', '平时',
+  '第一次', '最早', '很久以前', '很早以前', '很久', '很早', '从前', '当初', '小时候', '那会儿', '那时候',
+  '去年', '前年', '最近', '刚刚', '刚才', '前几天', '前两天', '昨天', '昨晚', '今天', '今早', '今晚', '这周', '本周',
 ].sort((a, b) => b.length - a.length);
 
 function clip(value, max) {
@@ -111,9 +113,44 @@ function pickTombstoneTerms(value) {
   return (filtered.length ? filtered : all).slice(0, 12);
 }
 
+// 「喜欢/讨厌/爱吃/怕/过敏」这类偏好谓词：忘掉“我喜欢芒果”只该藏“喜欢芒果”，
+// 不该把“我对芒果过敏”一起藏掉；忘掉“芒果”（没谓词）才是整个话题封杀。
+const PRED_WORDS = ['不喜欢', '不爱吃', '喜欢', '讨厌', '爱吃', '害怕', '怕', '过敏'];
+
+/** 从“要忘掉的话”里取偏好谓词（否定优先，避免“不喜欢”被当成“喜欢”） */
+function pickPredicates(value) {
+  let rest = String(value == null ? '' : value);
+  const out = [];
+  const add = (p) => { if (!out.includes(p)) out.push(p); };
+  for (const [neg, base] of [['不喜欢', '喜欢'], ['不爱吃', '爱吃']]) {
+    if (rest.includes(neg)) {
+      add(neg);
+      rest = rest.split(neg).join(' ');
+    }
+    void base;
+  }
+  for (const p of ['喜欢', '讨厌', '爱吃', '害怕', '怕', '过敏']) {
+    if (rest.includes(p)) add(p);
+  }
+  return out;
+}
+
+function textHasPredicate(text, pred) {
+  const s = String(text == null ? '' : text);
+  if (pred === '喜欢') return /(^|[^不])喜欢/.test(s);
+  if (pred === '爱吃') return /(^|[^不])爱吃/.test(s);
+  if (pred === '怕') return s.includes('怕');
+  return s.includes(pred);
+}
+
+/** 墓碑的话题词里去掉谓词（“过敏/怕黑/讨厌”），谓词由 preds 单独负责 */
+function stripPredicateTerms(terms) {
+  return (terms || []).filter((t) => !PRED_WORDS.some((p) => t === p || t.includes(p)));
+}
+
 function tombstoneTerms(entry) {
   if (entry && Array.isArray(entry.terms) && entry.terms.length) return entry.terms.map(String).filter(Boolean);
-  return pickTombstoneTerms(entry && entry.text ? entry.text : entry);
+  return stripPredicateTerms(pickTombstoneTerms(entry && entry.text ? entry.text : entry));
 }
 
 /** 取 chat 上的墓碑列表 */
@@ -127,10 +164,18 @@ function isForgotten(value, entries) {
   const s = String(value == null ? '' : value);
   if (!s || !Array.isArray(entries) || !entries.length) return false;
   for (const e of entries) {
+    const preds = (Array.isArray(e.preds) ? e.preds : []).map(String).filter(Boolean);
     const terms = tombstoneTerms(e);
     const strong = terms.filter((t) => t.length >= 2);
     const check = strong.length ? strong : terms;
-    if (check.some((t) => t && s.includes(t))) return true;
+    const topicHit = check.length ? check.some((t) => t && s.includes(t)) : false;
+    if (preds.length) {
+      // 有谓词：必须“话题词 + 谓词”同时命中（“喜欢芒果”不误伤“芒果过敏”）
+      if (check.length && !topicHit) continue;
+      if (preds.some((p) => textHasPredicate(s, p))) return true;
+      continue;
+    }
+    if (topicHit) return true;
   }
   return false;
 }
@@ -165,6 +210,10 @@ function recencyBoost(ts, now, halfLifeDays) {
   return Math.pow(0.5, ageDays / Math.max(1, halfLifeDays));
 }
 
+// 时间意图：问“上次/最近/今天”偏好新记录；问“很久以前/第一次/去年”偏好旧记录
+const TEMPORAL_OLD = /(很早以前|很久以前|很久|很早|以前|从前|当初|最早|第一次|小时候|那会儿|那时候|去年|前年)/;
+const TEMPORAL_RECENT = /(上次|最近|刚刚|刚才|前几天|前两天|昨天|昨晚|今天|今早|今晚|这周|本周)/;
+
 /**
  * 分析当前这句话要回忆什么。
  * - 明确的回忆信号（还记得/上次/之前/哪天生…）→ force，放宽阈值；
@@ -175,6 +224,7 @@ function recencyBoost(ts, now, halfLifeDays) {
 function analyzeQuery(text, { recentTexts = [], expansions = null, expansionSource = '' } = {}) {
   const raw = String(text == null ? '' : text).trim();
   const force = CUE_WORDS.some((w) => raw.includes(w));
+  const temporal = TEMPORAL_OLD.test(raw) ? 'old' : (TEMPORAL_RECENT.test(raw) ? 'recent' : 'any');
   const recentUser = (recentTexts || []).filter(Boolean).slice(-2);
   const recentCtx = contentTokens(recentUser.join(' '));
   const main = contentTokens(raw);
@@ -206,7 +256,7 @@ function analyzeQuery(text, { recentTexts = [], expansions = null, expansionSour
   if (CHITCHAT.test(raw)) skip = true;
   else if (!main.length) skip = true;
   else if (!force && !strong.length) skip = true;
-  let out = { force, main, strong, weights, skip, raw, fromRecent, expansion: [], expansionStrong: [], expansionSource: '' };
+  let out = { force, main, strong, weights, skip, raw, fromRecent, temporal, expansion: [], expansionStrong: [], expansionSource: '' };
   if (!skip && expansions) {
     const terms = Array.isArray(expansions) ? expansions : (expansions.terms || []);
     out = applyExpansions(out, terms, expansionSource || (expansions && expansions.source) || 'external');
@@ -221,12 +271,36 @@ function strongHits(docTokens, strong) {
   return n;
 }
 
+/**
+ * 多话题复合问句拆分：“还记得我养了什么猫、喜欢吃什么、生日是哪天吗”→ 3 个话题。
+ * 只在至少两个片段各自有实词（≥2 字）时才拆；单话题/带“别忘了”等尾巴不拆。
+ */
+function splitQueryParts(query) {
+  const raw = String(query == null ? '' : query).trim();
+  if (!raw) return [];
+  const pieces = raw
+    .split(/[，,、；;]+|(?:还有|以及|另外|顺便问问|顺便|再问问|再问一下)/)
+    .map((x) => x.trim())
+    .filter(Boolean);
+  if (pieces.length < 2) return [];
+  const meaningful = pieces.filter((p) => {
+    if (!p || CHITCHAT.test(p)) return false;
+    if (/^(?:别忘了|别忘记|要记得|记得|拜托|谢谢|好吗|行吗|可以吗|求你了)[^，,。.!！?？]{0,4}$/.test(p)) return false;
+    if (/哪天生|出生|几月几号/.test(p)) return true;
+    return contentTokens(p).some((t) => t.length >= 2);
+  });
+  return meaningful.length >= 2 ? meaningful : [];
+}
+
 /* ------------------------------ 回忆扩词（同义/换说法） ------------------------------ */
 
 // 词典扩词：零延迟、离线可用；LLM 扩词（可选）负责词典覆盖不到的说法
 const EXPANSION_RULES = [
-  [/猫|橘猫|猫粮|主子/, ['猫', '橘猫', '宠物', '猫粮', '毛']],
-  [/狗|遛狗|狗粮/, ['狗', '遛狗', '狗粮', '宠物', '毛']],
+  [/宠物|鹦鹉|兔子|仓鼠|毛孩子|小动物|养了.*(?:鸟|鱼|龟)/, ['宠物', '鹦鹉', '兔子', '仓鼠', '鸟', '猫', '狗', '毛']],
+  [/猫|橘猫|猫粮|主子/, ['猫', '橘猫', '宠物', '猫粮', '毛', '猫咪']],
+  [/狗|遛狗|狗粮/, ['狗', '遛狗', '狗粮', '宠物', '毛', '狗子']],
+  [/喝|饮料|奶茶|咖啡|啤酒|红酒|白酒|冰美式|拿铁|茶/, ['喝', '饮料', '奶茶', '咖啡', '茶', '酒', '冰美式', '拿铁']],
+  [/运动|爬山|跑步|健身|游泳|篮球|足球|羽毛球|徒步|锻炼/, ['运动', '爬山', '跑步', '健身', '游泳', '篮球', '足球', '羽毛球', '徒步', '锻炼']],
   [/工作|上班|打工|公司|同事|老板|职业|加班|下班|辞职|实习/, ['工作', '上班', '公司', '老板', '同事', '打工', '加班', '下班', '辞职', '职业']],
   [/生日|出生|哪天生|几号|属相/, ['生日', '出生', '几月', '属相', '蛋糕']],
   [/吃|口味|爱吃|零食|水果|食物|外卖|做饭|菜|饭|饿|味道/, ['口味', '味道', '爱吃', '番茄', '酸甜', '火锅', '烤肉', '炒饭', '外卖', '零食', '水果', '食物', '辣', '甜', '酸', '菜', '吃']],
@@ -240,8 +314,8 @@ const EXPANSION_RULES = [
   [/出差|旅行|旅游|去哪|外地|办事|高铁|机票|成都/, ['出差', '旅行', '旅游', '成都', '高铁', '机票', '外地', '办事']],
   [/游戏|打游戏|开黑|副本|直播|LOL|玩什么|玩啥|在玩|去玩/, ['游戏', '玩', '开黑', '直播', 'LOL', '副本']],
   [/剧|动画|视频|电影|综艺|B站|追番|分镜|第1集|第2集|发布/, ['剧', '动画', '视频', '电影', '综艺', 'B站', '追番', '分镜', '第1集', '第2集', '发布']],
-  [/喜欢|爱好|兴趣|平时|习惯|爱做/, ['喜欢', '爱好', '兴趣', '习惯']],
-  [/名字|叫什么|叫啥|称呼|昵称/, ['名字', '叫', '昵称', '称呼']],
+  [/喜欢|爱好|兴趣|习惯|爱做/, ['喜欢', '爱好', '兴趣', '习惯']],
+  [/名字|叫什么|叫啥|称呼|昵称|外号|小名/, ['昵称', '称呼', '外号', '小名', '叫啥']],
   [/梦想|愿望|计划|打算|目标|未来|想做什么/, ['梦想', '愿望', '计划', '打算', '目标', '未来']],
   [/钱|工资|收入|花钱|买|消费|贵/, ['钱', '工资', '收入', '花钱', '买', '消费', '贵']],
   [/长什么样|样子|外貌|头发|眼睛|高|矮|胖|瘦/, ['头发', '眼睛', '样子', '外貌', '高', '矮', '胖', '瘦']],
@@ -454,15 +528,30 @@ function recallMessages(chat, { query, analysis, excludeSeqs = new Set(), now = 
     const expansionOnly = strong.length ? (d.origHits < 1 && d.expHits >= 1) : (!d.origAny && d.expHits >= 1);
     if (expansionOnly) relevance *= 0.82;
     if (relevance < minRel) continue;
-    const rec = recencyBoost(d.ts, now, LIMITS.recallHalfLifeDays || 30);
+    const temporal = analysis.temporal || 'any';
+    const rec = temporal === 'old'
+      ? 1 - recencyBoost(d.ts, now, 60)
+      : recencyBoost(d.ts, now, temporal === 'recent' ? 14 : (LIMITS.recallHalfLifeDays || 30));
     const imp = Math.min(1, (d.m.role === 'user' ? 0.8 : 0.65) + (IMPORTANT.test(d.text) ? 0.2 : 0));
-    const score = 0.72 * relevance + 0.14 * rec + 0.14 * imp;
+    const recW = temporal === 'any' ? 0.14 : 0.22;
+    const impW = temporal === 'any' ? 0.14 : 0.10;
+    const score = (1 - recW - impW) * relevance + recW * rec + impW * imp;
     if (score < minScore) continue;
     scored.push({ d, score, relevance });
   }
   scored.sort((a, b) => b.score - a.score);
+  // 时间意图：有“另一边”的候选时，只留用户问的那一侧（问“很早以前”不把最近的翻出来；问“上次/最近”不翻旧账）
+  let pool = scored;
+  const temporal = analysis.temporal || 'any';
+  if (temporal === 'old' || temporal === 'recent') {
+    const side = scored.filter((c) => {
+      const age = Math.max(0, (now - c.d.ts) / DAY_MS);
+      return temporal === 'old' ? age >= 30 : age <= 30;
+    });
+    if (side.length) pool = side;
+  }
   const picked = [];
-  for (const cand of scored) {
+  for (const cand of pool) {
     if (picked.length >= Math.max(1, topK)) break;
     const near = picked.some((p) => Math.abs(p.d.seq - cand.d.seq) <= 2 || overlap(cand.d.text, p.d.text) >= 0.6);
     if (near) continue;
@@ -589,14 +678,27 @@ function recallEpisodes(chat, { analysis, excludeIds = new Set(), now = Date.now
     if (expansionOnly) rel *= 0.82;
     if (rel < 0.2) continue;
     const ts = Number(ep.at) || Date.parse(`${ep.date || ''}T00:00:00`) || 0;
-    const rec = ts ? recencyBoost(ts, now, LIMITS.recallEpisodeHalfLifeDays || 45) : 0;
-    const score = 0.8 * rel + 0.2 * rec;
+    const temporal = analysis.temporal || 'any';
+    const rec = ts
+      ? (temporal === 'old' ? 1 - recencyBoost(ts, now, 90) : recencyBoost(ts, now, temporal === 'recent' ? 20 : (LIMITS.recallEpisodeHalfLifeDays || 45)))
+      : 0;
+    const recW = temporal === 'any' ? 0.2 : 0.28;
+    const score = (1 - recW) * rel + recW * rec;
     if (score < minScore) continue;
-    scored.push({ ep, score });
+    scored.push({ ep, score, ts });
   }
   scored.sort((a, b) => b.score - a.score);
+  let pool = scored;
+  const temporal = analysis.temporal || 'any';
+  if (temporal === 'old' || temporal === 'recent') {
+    const side = scored.filter((c) => {
+      const age = Math.max(0, (now - c.ts) / DAY_MS);
+      return temporal === 'old' ? age >= 30 : age <= 30;
+    });
+    if (side.length) pool = side;
+  }
   const picked = [];
-  for (const cand of scored) {
+  for (const cand of pool) {
     if (picked.length >= Math.max(1, topK)) break;
     if (picked.some((p) => overlap(cand.ep.title + ' ' + cand.ep.summary, p.ep.title + ' ' + p.ep.summary) >= 0.7)) continue;
     picked.push(cand);
@@ -614,22 +716,70 @@ function recallEpisodes(chat, { analysis, excludeIds = new Set(), now = Date.now
 function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set(), excludeEpisodeIds = new Set(), now = Date.now(), budgetTokens = 0, activeTopic = '', forgotten = null, expansions = null } = {}) {
   const started = Date.now();
   const ctx = [activeTopic, ...(recentTexts || [])].filter(Boolean);
-  let analysis = analyzeQuery(query, { recentTexts: ctx });
-  const empty = { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: 0 };
-  if (analysis.skip) return empty;
-  // 词典扩词（零延迟）；外部（LLM/调用方）扩词再合并进来
-  const lexTerms = lexiconExpansions(query, { fromRecent: analysis.fromRecent, recentTexts: ctx });
-  const extTerms = Array.isArray(expansions) ? expansions : ((expansions && expansions.terms) || []);
-  const allTerms = mergeExpansionTerms(extTerms, lexTerms, LIMITS.recallExpandMaxTerms || 8);
-  if (allTerms.length) {
-    analysis = applyExpansions(analysis, allTerms, (expansions && expansions.source) || (extTerms.length ? 'external' : 'lexicon'));
-  }
-  const budget = Math.max(0, Math.round(Number(budgetTokens) || 0));
-  if (budget <= 0) return empty;
   const tomb = Array.isArray(forgotten) ? forgotten : forgottenEntries(chat);
-  const messages = recallMessages(chat, { query, analysis, excludeSeqs, now, force: analysis.force, forgotten: tomb });
-  const episodes = recallEpisodes(chat, { analysis, excludeIds: excludeEpisodeIds, now, force: analysis.force, forgotten: tomb });
-  if (!messages.length && !episodes.length) return { ...empty, elapsedMs: Date.now() - started };
+  const budget = Math.max(0, Math.round(Number(budgetTokens) || 0));
+  const extTerms = Array.isArray(expansions) ? expansions : ((expansions && expansions.terms) || []);
+  const extSource = (expansions && expansions.source) || '';
+  const maxTerms = LIMITS.recallExpandMaxTerms || 12;
+  const parts = splitQueryParts(query);
+  let analysis;
+  let messages = [];
+  let episodes = [];
+
+  if (parts.length >= 2 && budget > 0) {
+    // 多话题：每个话题各自检索（词典扩词按话题走，LLM 扩词共用），再合并去重；每个话题各留配额，避免一个话题吃光 topK
+    const analyses = [];
+    const msgMap = new Map();
+    const epMap = new Map();
+    for (const part of parts) {
+      let pa = analyzeQuery(part, { recentTexts: ctx });
+      if (pa.skip) continue;
+      const lex = lexiconExpansions(part, { fromRecent: pa.fromRecent, recentTexts: ctx });
+      const terms = mergeExpansionTerms(extTerms, lex, maxTerms);
+      if (terms.length) pa = applyExpansions(pa, terms, extSource || (extTerms.length ? 'external' : 'lexicon'));
+      analyses.push(pa);
+      for (const m of recallMessages(chat, { query: part, analysis: pa, excludeSeqs, now, topK: Math.min(2, LIMITS.recallMessageTopK || 3), force: pa.force, forgotten: tomb })) {
+        const prev = msgMap.get(m.seq);
+        if (!prev || prev.score < m.score) msgMap.set(m.seq, m);
+      }
+      for (const ep of recallEpisodes(chat, { analysis: pa, excludeIds: excludeEpisodeIds, now, topK: 1, force: pa.force, forgotten: tomb })) {
+        const prev = epMap.get(ep.id);
+        if (!prev || prev.score < ep.score) epMap.set(ep.id, ep);
+      }
+    }
+    if (!analyses.length) {
+      return { block: '', tokens: 0, episodes: [], messages: [], analysis: { force: false, main: [], skip: true, strong: [], expansion: [], expansionSource: '', fromRecent: false, temporal: 'any', multiTopic: parts }, elapsedMs: 0 };
+    }
+    const mergeUniq = (key) => {
+      const out = [];
+      for (const a of analyses) for (const t of (a[key] || [])) if (!out.includes(t)) out.push(t);
+      return out;
+    };
+    const temporal = analyses.map((a) => a.temporal).find((t) => t && t !== 'any') || 'any';
+    analysis = {
+      force: analyses.some((a) => a.force),
+      main: mergeUniq('main'), strong: mergeUniq('strong'), weights: analyses[0].weights,
+      skip: false, raw: String(query == null ? '' : query), fromRecent: analyses.some((a) => a.fromRecent), temporal,
+      expansion: mergeUniq('expansion'), expansionStrong: mergeUniq('expansionStrong'),
+      expansionSource: analyses.map((a) => a.expansionSource).find(Boolean) || '',
+      multiTopic: parts,
+    };
+    episodes = [...epMap.values()].sort((a, b) => b.score - a.score).slice(0, Math.max(2, LIMITS.recallEpisodeTopK || 2));
+    messages = [...msgMap.values()].sort((a, b) => b.score - a.score).slice(0, 5).sort((a, b) => a.ts - b.ts);
+  } else {
+    analysis = analyzeQuery(query, { recentTexts: ctx });
+    const baseEmpty = { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: 0 };
+    if (analysis.skip) return baseEmpty;
+    // 词典扩词（零延迟）；外部（LLM/调用方）扩词再合并进来
+    const lexTerms = lexiconExpansions(query, { fromRecent: analysis.fromRecent, recentTexts: ctx });
+    const allTerms = mergeExpansionTerms(extTerms, lexTerms, maxTerms);
+    if (allTerms.length) analysis = applyExpansions(analysis, allTerms, extSource || (extTerms.length ? 'external' : 'lexicon'));
+    if (budget <= 0) return { ...baseEmpty, analysis };
+    messages = recallMessages(chat, { query, analysis, excludeSeqs, now, force: analysis.force, forgotten: tomb });
+    episodes = recallEpisodes(chat, { analysis, excludeIds: excludeEpisodeIds, now, force: analysis.force, forgotten: tomb });
+  }
+  if (budget <= 0) return { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: 0 };
+  if (!messages.length && !episodes.length) return { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: Date.now() - started };
 
   const header = '【更早以前聊过的（按话题从旧记录里翻出来的，不一定全）】';
   const footer = '（对方提到旧事时自然接上；对不上就别硬提；别把这段当档案念，也别说“系统记录里写着”。）';
@@ -640,8 +790,8 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
   }
   for (const m of messages) items.push(m.text);
   let body = header;
-  let pickedEpisodes = [];
-  let pickedMessages = [];
+  const pickedEpisodes = [];
+  const pickedMessages = [];
   let i = 0;
   for (; i < episodes.length; i += 1) {
     const candidate = `${body}\n${items[i]}`;
@@ -655,7 +805,7 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
     body = candidate;
     pickedMessages.push(messages[j]);
   }
-  if (!pickedEpisodes.length && !pickedMessages.length) return { ...empty, elapsedMs: Date.now() - started };
+  if (!pickedEpisodes.length && !pickedMessages.length) return { block: '', tokens: 0, episodes: [], messages: [], analysis, elapsedMs: Date.now() - started };
   const block = `${body}\n${footer}`;
   return {
     block,
@@ -666,6 +816,7 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
       force: analysis.force, main: analysis.main, skip: false, strong: analysis.strong,
       expansion: analysis.expansion, expansionSource: analysis.expansionSource,
       expansionStrong: analysis.expansionStrong, fromRecent: analysis.fromRecent,
+      temporal: analysis.temporal || 'any', multiTopic: analysis.multiTopic || [],
     },
     elapsedMs: Date.now() - started,
   };
@@ -680,6 +831,7 @@ module.exports = {
   contentTokens,
   isMedia,
   analyzeQuery,
+  splitQueryParts,
   applyExpansions,
   lexiconExpansions,
   expandQuery,
@@ -692,6 +844,8 @@ module.exports = {
   bm25OnTokens,
   fmtDate,
   pickTombstoneTerms,
+  pickPredicates,
+  stripPredicateTerms,
   tombstoneTerms,
   forgottenEntries,
   isForgotten,
