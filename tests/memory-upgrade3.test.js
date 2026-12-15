@@ -80,6 +80,30 @@ test('多话题复合问句：猫/吃/生日三件事都能翻到（不再只翻
   assert.ok(tight.block.length > 0 || tight.tokens === 0);
 });
 
+test('多话题 + LLM 扩词：其他子话题的扩词不把本话题挤出 top2（猫的旧原文仍在）', () => {
+  const msgs = [
+    { text: '我养了一只橘猫叫团子，特别能吃', ts: NOW - 50 * DAY },
+    { text: '邻居家的橘猫总来蹭饭', ts: NOW - 49 * DAY },
+    { text: '我最喜欢吃芒果', ts: NOW - 48 * DAY },
+    { text: '我每天都要喝冰美式', ts: NOW - 47 * DAY },
+    { text: '我生日是5月20号', ts: NOW - 46 * DAY },
+  ].map((m, i) => ({ seq: i + 1, role: 'user', name: '小海', text: m.text, ts: m.ts }));
+  const chat = plainChat(msgs);
+  const expansions = {
+    terms: ['猫', '橘猫', '宠物', '芒果', '口味', '番茄', '生日', '5月20', '出生', '冰美式'],
+    source: 'llm', llm: true,
+  };
+  const out = recall.buildRecallBlock({
+    chat, query: '你还记得我养了什么猫、喜欢吃什么、生日是哪天吗', now: NOW, budgetTokens: 1800, excludeSeqs: new Set(), expansions,
+  });
+  assert.equal(out.analysis.multiTopic.length, 3);
+  assert.equal(out.analysis.expansionSource, 'llm');
+  assert.match(out.block, /团子/, '猫的旧原文不能被其他话题的扩词挤掉');
+  assert.match(out.block, /蹭饭/, '猫的第二条也在');
+  assert.match(out.block, /芒果/, '吃的话题');
+  assert.match(out.block, /5月20/, '生日的话题');
+});
+
 test('splitQueryParts：只拆有实词的子话题；寒暄/纯尾巴不拆', () => {
   assert.equal(recall.splitQueryParts('你还记得我养了什么猫，喜欢吃什么，生日是哪天吗').length, 3);
   assert.equal(recall.splitQueryParts('你还记得吗').length, 0);

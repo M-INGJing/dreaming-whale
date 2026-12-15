@@ -347,6 +347,24 @@ function lexiconExpansions(query, { fromRecent = false, recentTexts = [], maxTer
   return out;
 }
 
+/** 外部扩词（LLM）和某个子话题有没有词面关联：多话题时用来把其他话题的扩词挡在子话题外 */
+function expansionRelevant(term, tokenSet) {
+  const toks = contentTokens(String(term == null ? '' : term));
+  if (!toks.length) return false;
+  const strong = toks.filter((t) => t.length >= 2);
+  if (strong.length) {
+    // 只拿强词比：别让“宠物”里的单字“物”把“喜欢的食物”误判成相关
+    for (const t of strong) {
+      if (tokenSet.has(t)) return true;
+      for (const p of tokenSet) {
+        if (p.length >= 2 && (p.includes(t) || t.includes(p))) return true;
+      }
+    }
+    return false;
+  }
+  return toks.some((t) => tokenSet.has(t));
+}
+
 /** 把扩词并进分析结果：权重低于原查询（1.25 / 0.55）；原查询已有的词不重复加 */
 function applyExpansions(analysis, terms = [], source = 'external') {
   if (!analysis || analysis.skip || !Array.isArray(terms) || !terms.length) return analysis;
@@ -735,7 +753,15 @@ function buildRecallBlock({ chat, query, recentTexts = [], excludeSeqs = new Set
       let pa = analyzeQuery(part, { recentTexts: ctx });
       if (pa.skip) continue;
       const lex = lexiconExpansions(part, { fromRecent: pa.fromRecent, recentTexts: ctx });
-      const terms = mergeExpansionTerms(extTerms, lex, maxTerms);
+      // 多话题：LLM 扩词是整句的（猫/吃/生日混在一起）。有词典扩词的子话题只取和它词面相关的
+      // 外部扩词，避免“生日/口味”等把猫的原文挤出 top2；没词典扩词的子话题（全靠 LLM）保留全部。
+      let extForPart = extTerms;
+      if (lex.length && extTerms.length) {
+        const partTokens = new Set(contentTokens(part));
+        for (const t of lex) for (const tok of contentTokens(t)) partTokens.add(tok);
+        extForPart = extTerms.filter((term) => expansionRelevant(term, partTokens));
+      }
+      const terms = mergeExpansionTerms(extForPart, lex, maxTerms);
       if (terms.length) pa = applyExpansions(pa, terms, extSource || (extTerms.length ? 'external' : 'lexicon'));
       analyses.push(pa);
       for (const m of recallMessages(chat, { query: part, analysis: pa, excludeSeqs, now, topK: Math.min(2, LIMITS.recallMessageTopK || 3), force: pa.force, forgotten: tomb })) {
