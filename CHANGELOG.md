@@ -23,6 +23,15 @@
 - 实测：真实记忆副本（691 条/88 episode）里“橘猫/狗讲台词/工作/喜欢吃什么/抽运势签”都能翻到对应 episode + 原话；没聊过的“生日”、寒暄“今天好累”返回空；原文回忆评估 recall@3 = 10/10。
 - 新增 `tests/memory-longterm.test.js`（10 项）；全量 JS 1689 过 0 失败，Python 297 过。方案与记录见 `docs/长期记忆优化方案.md`。
 
+### 修复 · UIA 离线时主动搭话发了遍同一句（发送通道「未确认」不再重发）
+
+- 现象：2026-12-15 09:01:01 与 09:02:03，给 shicm 的主动搭话「今早给第2集跑生成画面，小卖部那段出了岔」发了两遍；后两句（比耶/重跑）没发出去，care 还记成了“发送失败、15 分钟退避”，记忆里也没有这条。
+- 根因：08:34 桥接崩溃重启时微信主窗还是 `mmui::XDialog`，UIA 树一直没物化；09:00 发送时 UIA 不可用 → 先走键盘通道，回车其实已经把第一条发出去了；但当时 `wechatauto` 报「WAL 合并失败…改用仅主库快照（可能缺少最近消息）」，键盘通道回读不到新消息 → 旧代码当失败返回 False；`send_text` 继续走兜底，第二轮又调了一次键盘通道 → 同一条再发一遍。之后 UIA/OCR/后台也没成功，整轮记成失败。
+- 修复（发送“最多一次”语义）：① `keyboard_send` 回车按过但 DB 未确认 → 返回 `'unconfirmed'`（truthy），只有发送前失败才 `False`；② `send_text` 的提前键盘、UIA、重激活 UIA、后续键盘、OCR 五处：`'unconfirmed'` 或 wechatauto 的「已尝试发送/未确认」一律按已发出处理并 `return True`，不再换通道重发；③ `uia_send` 认 wechatauto 的 `_send_attempted`（回车已投递就返回 `'unconfirmed'`，不重试）；④ `care` 循环收到 True/未确认就记发出并回写记忆，只有明确 False 才 break/退避。
+- 线上状态修复：把真正送达的那条回写记忆（seq 692，`source=care`，ts=09:01:01）；`care-state.json` 改为 `count=1 / lastTs=09:01:01`（清掉误记的退避）；`care-recent.json` 只留真正送达的那句。微信里重复的那条删不掉，只能保留。
+- 测试：新增 `tests/send-once.test.js`（5 项：键盘回车标记/unconfirmed、提前键盘不落兜底、UIA/OCR/后续键盘不重发、care 循环记账）、`tests/test_send_duplicate_guard.py`（3 项 AST 结构回归）；现有 bridge 相关测试保持通过。
+- 备注：UIA 树为什么没物化（08:34 那次重启时窗口还是 XDialog）属于另一类窗口状态/驱动问题，09:02:37 重启后 UIA 已恢复；发送层现在保证同类故障“宁可标未确认，也不再发第二遍”。
+
 ## 4.0.8
 
 ### 改进 · 人格一致性：她前后是同一个人（P0）

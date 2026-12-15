@@ -144,6 +144,11 @@ class SenderMixin:
                 raise
             except Exception:
                 sent_ok = False
+            # wechatauto 的 send_text 在按回车前会把 _send_attempted 置 True：
+            # 回车可能已经投递，只是回读/后续步骤失败。这时不能再重试或换通道，否则会发两遍。
+            if not sent_ok and getattr(u, '_send_attempted', False):
+                G.log_warn('UIA 已投递回车但结果未确认；按已发出处理，不再重试/换通道，避免重复 → %s' % who)
+                return 'unconfirmed'
             if not sent_ok:
                 try:
                     u.back_to_chat_tab()
@@ -156,6 +161,9 @@ class SenderMixin:
                     raise
                 except Exception:
                     sent_ok = False
+                if not sent_ok and getattr(u, '_send_attempted', False):
+                    G.log_warn('UIA 重试已投递回车但结果未确认；按已发出处理，不再换通道，避免重复 → %s' % who)
+                    return 'unconfirmed'
             G.log('UIA 发送耗时 %.1fs（打开会话+输入）' % (G.time.time() - t_open))
             if sent_ok:
                 try:
@@ -339,6 +347,7 @@ class SenderMixin:
             except Exception:
                 return (cur in cands, cur)
         t_start = G.time.time()
+        enter_pressed = False
         saved_clip = get_clip()
         try:
             tap(ord('F'), (win32con.VK_CONTROL,))
@@ -369,6 +378,7 @@ class SenderMixin:
             tap(ord('V'), (win32con.VK_CONTROL,))
             G.time.sleep(0.4)
             tap(win32con.VK_RETURN)
+            enter_pressed = True
             want = str(text).strip()
             for _ in range(8):
                 G.time.sleep(0.5)
@@ -384,13 +394,15 @@ class SenderMixin:
                         continue
                     if str(m.get('content') or '').strip() == want:
                         return True
-            G.log_error('键盘通道：按键发了，但数据库里没确认到（可能发到了别的会话），这条按失败处理')
-            return False
+            # 回车已经按了：消息可能已经发出去，只是数据库 WAL 没同步到（2026-12-15 早上就是这么重发了一遍）。
+            # 返回 'unconfirmed'（truthy）：调用方按“已发出”记账，但绝不换通道再发一次；避免同一条发两遍。
+            G.log_error('键盘通道：按键发了，但数据库里没确认到（可能 WAL 未同步或发到了别的会话）；按“已发出/未确认”处理，不再换通道重发')
+            return 'unconfirmed'
         except G.ChatIdentityError:
             raise
         except Exception as e:
             G.log('键盘通道按键失败：', repr(e))
-            return False
+            return 'unconfirmed' if enter_pressed else False
         finally:
             restore_clip(saved_clip)
 
@@ -418,8 +430,14 @@ class SenderMixin:
                 _uia_off = True
             if _uia_off and G.KEYBOARD_FALLBACK:
                 try:
-                    if self.keyboard_send(text, chat_display_name, chat_username):
+                    _kres = self.keyboard_send(text, chat_display_name, chat_username)
+                    if _kres is True:
                         G.log('发送成功（键盘通道，UIA 离线）→ %s' % chat_display_name)
+                        return True
+                    if _kres == 'unconfirmed':
+                        # 回车已经按下：当成已发出，但不再走 UIA/OCR/后台重发（否则同一条会发两遍）
+                        self.fail_streak.pop(chat_username, None)
+                        G.log_warn('键盘通道：已按回车发出，但数据库没确认到（WAL 未同步/可能发错会话）；按“已发出”处理，不再换通道重发，避免重复 → %s' % chat_display_name)
                         return True
                 except Exception as _e:
                     G.log('键盘通道失败（继续走原流程）：', repr(_e))
@@ -463,9 +481,14 @@ class SenderMixin:
                 t_att = G.time.time()
                 G.SEND_STATE['start'] = G.time.time()
                 try:
-                    if self.with_window_on_top(lambda: self.uia_send(text, chat_display_name, chat_username)):
+                    _ures = self.with_window_on_top(lambda: self.uia_send(text, chat_display_name, chat_username))
+                    if _ures is True:
                         self.fail_streak.pop(chat_username, None)
                         G.log('发送成功（%.1fs）→ %s' % (G.time.time() - t_start, chat_display_name))
+                        return True
+                    if _ures == 'unconfirmed':
+                        self.fail_streak.pop(chat_username, None)
+                        G.log_warn('UIA 已投递回车但结果未确认；按“已发出”处理，不再重试/换通道，避免重复 → %s' % chat_display_name)
                         return True
                     G.log('UIA 发送未成功（第 %d 次，%.1fs），准备重试' % (attempt, G.time.time() - t_att))
                 except G.ChatIdentityError as e:
@@ -477,9 +500,14 @@ class SenderMixin:
             if uia_available:
                 if self.recover_uia('发送失败'):
                     try:
-                        if self.with_window_on_top(lambda: self.uia_send(text, chat_display_name, chat_username)):
+                        _ures2 = self.with_window_on_top(lambda: self.uia_send(text, chat_display_name, chat_username))
+                        if _ures2 is True:
                             self.fail_streak.pop(chat_username, None)
                             G.log('重新激活 UIA 后发送成功（%.1fs）→ %s' % (G.time.time() - t_start, chat_display_name))
+                            return True
+                        if _ures2 == 'unconfirmed':
+                            self.fail_streak.pop(chat_username, None)
+                            G.log_warn('重新激活 UIA 后已投递回车但结果未确认；按“已发出”处理，不再换通道，避免重复 → %s' % chat_display_name)
                             return True
                     except G.ChatIdentityError as e:
                         G.log_error('会话核对没通过，这条不发（%s）：%s' % (chat_display_name, e))
@@ -493,9 +521,14 @@ class SenderMixin:
             if G.KEYBOARD_FALLBACK:
                 G.SEND_STATE['start'] = G.time.time()
                 try:
-                    if self.keyboard_send(text, chat_display_name, chat_username):
+                    _kres2 = self.keyboard_send(text, chat_display_name, chat_username)
+                    if _kres2 is True:
                         self.fail_streak.pop(chat_username, None)
                         G.log('发送成功（键盘通道，%.1fs）→ %s' % (G.time.time() - t_start, chat_display_name))
+                        return True
+                    if _kres2 == 'unconfirmed':
+                        self.fail_streak.pop(chat_username, None)
+                        G.log_warn('键盘通道：已按回车发出，但数据库没确认到（WAL 未同步/可能发错会话）；按“已发出”处理，不再走 OCR/后台重发，避免重复 → %s' % chat_display_name)
                         return True
                 except G.ChatIdentityError as e:
                     G.log_error('会话核对没通过，这条不发（%s）：%s' % (chat_display_name, e))
@@ -532,6 +565,16 @@ class SenderMixin:
                         resp = _box.get('r')
                     if bool(resp):
                         self.fail_streak.pop(chat_username, None)
+                        return True
+                    # wechatauto 1.3 在“回车已按但数据库未确认/已尝试发送”时会明确返回失败但禁止重发；
+                    # 这里必须同样按“已发出/未确认”处理，否则后面的后台通道会把同一条再发一遍。
+                    try:
+                        _rmsg = str(resp.get('message', '') if isinstance(resp, dict) else resp)
+                    except Exception:
+                        _rmsg = str(resp)
+                    if ('已尝试发送' in _rmsg) or ('未确认' in _rmsg) or ('无法确认' in _rmsg):
+                        self.fail_streak.pop(chat_username, None)
+                        G.log_warn('OCR 通道：已操作发送但结果未确认（%s）；按“已发出”处理，不再走后台重发，避免重复 → %s' % (_rmsg[:80], chat_display_name))
                         return True
                     G.log('兜底发送失败：%s' % resp)
                 except Exception as e:
