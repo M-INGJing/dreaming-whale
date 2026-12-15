@@ -375,7 +375,8 @@ class Store {
       timeoutMs: timeoutMs || (LIMITS.recallExpandTimeoutMs || 1200),
     });
     if (this.logger && out && out.terms && out.terms.length) {
-      this.logger.info(`[memory] 回忆扩词（${out.source || 'lexicon'}${out.llm ? '+llm' : ''}，${out.elapsedMs || 0}ms）：` + out.terms.slice(0, 8).join('、'));
+      const via = out.source === 'cache' ? '缓存' : (out.llm ? 'llm' : (out.source || 'lexicon'));
+      this.logger.info(`[memory] 回忆扩词（${via}，${out.elapsedMs || 0}ms）：` + out.terms.slice(0, 8).join('、'));
     }
     return out;
   }
