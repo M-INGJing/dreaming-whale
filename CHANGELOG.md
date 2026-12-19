@@ -2,7 +2,15 @@
 
 ## 未发布
 
+### 变更 · 关闭微信自动登录：只允许用户明确要求时再登录
+
+- 用户要求：「不要自动登录微信，只允许我要求时再登录」。已移除看门狗 `bridge/login_watch.py` 的自动点击路径（不再 import/调用 `login_assist.assist_once`），并删除 `wechat.loginAssist` 配置项（`config.json`/`config.example.json`/`DEFAULT_CONFIG`/`configSchema` 同步；旧配置里残留该键也不再生效）。掉线只告警：日志、`data/alerts/login-lost-*.json`、可选 `alerts.loginLostWebhook`；登录恢复只写恢复日志。
+- `bridge/login_assist.py` 保留为**纯人工工具**（`python bridge/login_assist.py`），仅在用户明确要求时运行；按钮轮询等待逻辑保留。`catchUpSec` 漏回补回不变，只在自己已登录时补回，不会触发登录。
+- 测试：`tests/test_login_watch.py` 改为断言看门狗无自动点击路径（旧配置 `loginAssist=true` 也只告警不点）；`tests/test_catchup.py` 扩到 10 项并断言配置/模板/默认值不再暴露自动登录开关；全量 JS 1725 过 0 失败（1726 项）、Python 310 过。文档 `docs/微信掉线自愈与漏回补回.md`、`docs/设置说明.md`、`docs/维护手册.md` 已改为「只告警、人工登录」。
+
 ### 修复 · 微信被要求重新登录导致「又不回消息了」：自动登录 + 漏回补回
+
+> 注：本条中的「自动登录默认开启」已按用户要求取消——看门狗只告警、不自动登录，见上方「关闭微信自动登录」条目；漏回补回保留。
 
 - 现象（2026-12-19 14:41）：微信弹出「为了你的账号安全，请重新登录」，账号掉线；桥接 UIA 树变空、发送卡住，14:42 因发送卡 40s 重启。shicm 14:42:26「下次啥时候」、14:43:26「人呢」在 14:48 才被读到，按 `staleAfterSec=120` 当过期消息丢弃；`wechat.loginAssist` 当时为 `false`，掉线只告警不自动登录；14:50 重启后 UIA 又短时降级 OCR。手动点「我知道了→进入微信」+ 重启后恢复。
 - 自动登录：`wechat.loginAssist` 默认 `true`（`config.json`/`config.example`/`DEFAULT_CONFIG`/schema 同步；`false` 退回只告警）；登录恢复后清零 30 分钟重试节流；`login_assist` 点掉「我知道了」后轮询等「进入微信」最多 6 秒再点（原来固定 0.5s 会空点）。

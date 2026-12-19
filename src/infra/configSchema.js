@@ -203,7 +203,6 @@ const FIELDS = {
   'wechat.keyboardFallback': { type: 'bool' },
   'wechat.quoteReply': { type: 'bool' },
   'wechat.accountGuard': { type: 'bool' },
-  'wechat.loginAssist': { type: 'bool' },
   'wechat.catchUpSec': { type: 'int', min: 0, max: 7200 },
   'wechat.bgSend.enabled': { type: 'bool' },
   'wechat.bgSend.charGapMs': { type: 'int', min: 20, max: 80 },

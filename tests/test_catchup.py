@@ -101,12 +101,24 @@ class CatchupWiringTests(unittest.TestCase):
         self.assertIn('CATCHUP_SEC', engine)
         self.assertIn("catchUpSec", engine)
 
-    def test_login_assist_default_on_and_retry_reset(self):
+    def test_login_watch_never_auto_clicks_and_manual_tool_is_kept(self):
+        # 用户要求：不要自动登录微信，只允许明确要求时再登录
         watch = self._read('bridge/login_watch.py')
-        self.assertIn("wechat.get('loginAssist', True)", watch)
-        self.assertIn('self.last_assist = 0.0', watch)
+        for bad in ('assist_once', '_maybe_assist', '_run_assist', 'import login_assist', 'loginAssist'):
+            self.assertNotIn(bad, watch, '看门狗不能自动登录: ' + bad)
+        self.assertIn('不会自动登录', watch)
+        # 人工工具还在，但只能手动运行
         assist = self._read('bridge/login_assist.py')
+        self.assertIn('def assist_once', assist)
+        self.assertIn('只做人工工具', assist)
         self.assertIn("_find_control(hwnds, ('进入微信', '登录'))", assist)
+
+    def test_login_assist_config_removed_everywhere(self):
+        for rel in ('config.example.json', 'src/infra/config.js', 'src/infra/configSchema.js'):
+            self.assertNotIn('loginAssist', self._read(rel), rel + ' 不应再暴露自动登录开关')
+        self.assertIn('catchUpSec', self._read('config.example.json'))
+        self.assertIn('catchUpSec', self._read('src/infra/config.js'))
+        self.assertIn('catchUpSec', self._read('src/infra/configSchema.js'))
 
 
 if __name__ == '__main__':

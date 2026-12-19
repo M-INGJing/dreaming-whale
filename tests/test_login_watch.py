@@ -72,13 +72,26 @@ class LoginWatchTests(unittest.TestCase):
         w = self._watch()
         self.assertEqual(w.webhook, 'http://127.0.0.1:9/hook')
 
-    def test_login_assist_is_off_by_default(self):
-        self.assertFalse(self._watch().auto_assist)
-
-    def test_login_assist_can_be_enabled(self):
+    def test_never_auto_assists_even_with_legacy_config_key(self):
+        # 用户要求：不要自动登录微信，只允许明确要求时再登录。
+        # 即使旧 config 里还留着 loginAssist=true，看门狗也只告警、不点任何按钮。
         with open(os.path.join(self.root, 'config.json'), 'w', encoding='utf-8') as f:
             json.dump({'wechat': {'loginAssist': True}}, f)
-        self.assertTrue(self._watch().auto_assist)
+        login_watch._wechat_windows = lambda: _win(296)
+        w = self._watch()
+        self.assertFalse(w.poll())
+        self.assertFalse(hasattr(w, 'auto_assist'))
+        self.assertFalse(hasattr(w, '_maybe_assist'))
+        self.assertEqual(w.webhook, '')
+        self.assertEqual(len(self._alerts()), 1)
+        self.assertFalse(any('登录助手' in m for m in self.msgs))
+
+    def test_login_watch_source_has_no_auto_click_path(self):
+        src_path = os.path.join(BRIDGE, 'bridge', 'login_watch.py')
+        with open(src_path, encoding='utf-8') as f:
+            src = f.read()
+        for bad in ('assist_once', '_maybe_assist', '_run_assist', 'import login_assist', 'loginAssist'):
+            self.assertNotIn(bad, src, '看门狗不能再有自动登录路径: ' + bad)
 
 
 if __name__ == '__main__':
