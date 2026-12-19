@@ -249,6 +249,7 @@ class BridgeRuntime(AccountMixin, WindowMixin, SenderMixin, StickerMixin, VoiceM
             G.log('表情包收藏：加载失败 %s（这条桥接不会收藏表情包，请更新 bridge 目录后重启）' % type(_exc).__name__)
         G.threading.Thread(target=self.bridge_heartbeat, daemon=True).start()
         G.threading.Thread(target=self.listener_watch, daemon=True).start()
+        G.threading.Thread(target=self.catchup_loop, daemon=True, name='catchup').start()
         G.threading.Thread(target=self.contacts_sync_once, daemon=True).start()
         G.REMINDER_RUNNER = self.start_reminder_watch()
         G.log('已启动。鲸鲸地址：', self.bot_url)

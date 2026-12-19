@@ -194,7 +194,17 @@ def assist_once(log=_log):
     log('当前是登录窗：%s' % [(h, w, h2) for h, _t, _r, w, h2 in windows])
 
     clicked_ok = _click_name(hwnds, ('我知道了', '知道了'), fallback=ACK_RATIO)
-    time.sleep(0.5)
+    # 点掉提示框后登录页要重新渲染，'进入微信' 可能 1~4 秒后才出现在 UIA 树里；
+    # 固定 sleep(0.5) 太早，会落到 fallback 坐标（按钮还没出来/位置未定）。这里轮询等它出现。
+    waited = 0.0
+    while waited < 6.0:
+        ctrl, rect = _find_control(hwnds, ('进入微信', '登录'))
+        if ctrl is not None and rect is not None:
+            break
+        time.sleep(0.4)
+        waited += 0.4
+    if waited >= 0.4:
+        log('等了 %.1fs 等「进入微信」按钮出现' % waited)
     clicked_enter = _click_name(hwnds, ('进入微信', '登录'), fallback=ENTER_RATIO)
     if clicked_enter:
         log('已发起登录，等待手机确认…')

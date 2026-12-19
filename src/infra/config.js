@@ -395,6 +395,10 @@ const DEFAULT_CONFIG = {
     // UIA 长时间不可用时自动重启桥接（分钟 / 冷却分钟）
     uiaSelfHealMinutes: 15,
     uiaSelfHealCooldownMinutes: 30,
+    // 微信被风控要求重新登录时，自动点「我知道了 → 进入微信」（默认开；false=只告警）
+    loginAssist: true,
+    // 断线/掉线后补回最近多少秒内漏回的消息（0=关闭）；见 bridge/catchup.py
+    catchUpSec: 3600,
     dbDir: '',
     account: '',
     accountGuard: true,

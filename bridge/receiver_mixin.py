@@ -814,15 +814,18 @@ class ReceiverMixin:
                 except Exception as e:
                     G.log('处理消息异常：', repr(e))
 
-    def on_message(self, msg, listener):
+    def on_message(self, msg, listener, replay=False):
         try:
             username = msg.get('username') or ''
             create_time = float(msg.get('create_time') or 0)
-            if create_time and create_time < G.START_TS - G.SKIP_OLDER_THAN:
-                return
-            if create_time and G.time.time() - create_time > G.STALE_AFTER:
-                G.log('跳过过期消息（%.0fs 前）：%s' % (G.time.time() - create_time, (msg.get('content') or '')[:20]))
-                return
+            # replay=True：断线补回（catch_up_missed）专用——那批消息本来就是旧的，
+            # 不能按“启动前/过期”丢掉；仍走同一套 pipeline / 过滤 / 防抖。
+            if not replay:
+                if create_time and create_time < G.START_TS - G.SKIP_OLDER_THAN:
+                    return
+                if create_time and G.time.time() - create_time > G.STALE_AFTER:
+                    G.log('跳过过期消息（%.0fs 前）：%s' % (G.time.time() - create_time, (msg.get('content') or '')[:20]))
+                    return
             chat = username or 'unknown'
             if self.batches.push(chat, msg):
                 # 连发防抖：第一条到达后先等一个窗口，让「一句话分几条发」的后续
@@ -838,6 +841,104 @@ class ReceiverMixin:
                     self.batches.release(chat)
         except Exception as e:
             G.log('提交消息处理失败：', repr(e))
+
+    def catch_up_missed(self):
+        """补回断线/掉线期间漏回的消息（最近 catchUpSec 秒、且已过 minAge 的未回消息）。
+
+        2026-12-19：微信被风控要求重新登录 14:41~14:48，监听线程 14:48 才读到 14:42/14:43 的
+        「下次啥时候」「人呢」，按 staleAfterSec 当成过期消息丢了。这里在登录正常时定期扫一遍
+        数据库：只要那条消息之后没有自己的回复、又没补过（data/bridge-catchup.json），就重放进
+        正常处理管线（replay=True 绕过 stale 检查）。
+        """
+        try:
+            window = float(getattr(G, 'CATCHUP_SEC', 0) or 0)
+        except Exception:
+            window = 0.0
+        if window <= 0:
+            return 0
+        import catchup as _catchup
+        now = G.time.time()
+        # 留 minAge 给正常监听：太新的消息可能正在生成回复，补回会撞车
+        min_age = max(60.0, float(getattr(G, 'STALE_AFTER', 120) or 120) + 15.0)
+        cutoff = now - window
+        upper = now - min_age
+        if upper <= cutoff:
+            return 0
+        chats = []
+        try:
+            sessions = self.db.get_sessions(limit=20) or []
+        except Exception:
+            sessions = []
+        seen = set()
+        for srow in sessions:
+            u = str((srow or {}).get('username') or '').strip()
+            if not u or u in seen or _catchup.is_skippable_chat(u):
+                continue
+            seen.add(u)
+            try:
+                rows = self.db.get_messages(u, limit=30) or []
+            except Exception:
+                continue
+            chats.append((u, rows))
+        marker = G.os.path.join(G.ROOT, 'data', 'bridge-catchup.json')
+        done = []
+        try:
+            if G.os.path.exists(marker):
+                with open(marker, 'r', encoding='utf-8') as f:
+                    data = G.json.load(f)
+                done = [str(x) for x in (data.get('ids') or [])]
+        except Exception:
+            done = []
+        picked = _catchup.select_missed(chats, self.self_wxid, cutoff, done=done, upper=upper)
+        if not picked:
+            return 0
+        new_keys = [_catchup.chat_key(m['username'], m) for m in picked]
+        # 先记台账再投递：宁可极端情况下漏补一次，也不要每次循环重复回
+        try:
+            G.os.makedirs(G.os.path.dirname(marker), exist_ok=True)
+            tmp = marker + '.tmp'
+            with open(tmp, 'w', encoding='utf-8') as f:
+                G.json.dump({'at': now, 'ids': _catchup.merge_done(done, new_keys)}, f, ensure_ascii=False)
+            G.os.replace(tmp, marker)
+        except Exception:
+            pass
+        bits = []
+        for m in picked:
+            ct = float(m.get('create_time') or 0)
+            bits.append('%s@%s %s' % (
+                m.get('username') or '',
+                G.time.strftime('%H:%M', G.time.localtime(ct)),
+                str(m.get('content') or '')[:18].replace('\n', ' '),
+            ))
+            try:
+                self.on_message(m, None, replay=True)
+            except Exception as e:
+                G.log('补回消息投递失败：', repr(e))
+        G.log('补回断线期间漏回消息 %d 条：%s' % (len(picked), ' / '.join(bits[:5])))
+        return len(picked)
+
+    def catchup_loop(self, interval=45):
+        """登录正常时定期补回漏回消息（只在登录态为 True 时跑；掉线时等登录恢复）。"""
+        try:
+            G.time.sleep(15)
+        except Exception:
+            return
+        while True:
+            try:
+                if getattr(G, 'CATCHUP_SEC', 0) > 0:
+                    lw = getattr(self, '_login_watch', None)
+                    if lw is None:
+                        import login_watch as _lw
+                        lw = _lw.LoginWatch(G.ROOT, G.log)
+                        self._login_watch = lw
+                    if lw.poll() is True:
+                        self.catch_up_missed()
+            except Exception as e:
+                G.log('断线补回检查失败：', repr(e))
+            try:
+                G.time.sleep(interval)
+            except Exception:
+                return
 
     def recent_chats(self, limit=2, within=1800):
         out = []

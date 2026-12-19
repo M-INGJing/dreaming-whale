@@ -2,6 +2,14 @@
 
 ## 未发布
 
+### 修复 · 微信被要求重新登录导致「又不回消息了」：自动登录 + 漏回补回
+
+- 现象（2026-12-19 14:41）：微信弹出「为了你的账号安全，请重新登录」，账号掉线；桥接 UIA 树变空、发送卡住，14:42 因发送卡 40s 重启。shicm 14:42:26「下次啥时候」、14:43:26「人呢」在 14:48 才被读到，按 `staleAfterSec=120` 当过期消息丢弃；`wechat.loginAssist` 当时为 `false`，掉线只告警不自动登录；14:50 重启后 UIA 又短时降级 OCR。手动点「我知道了→进入微信」+ 重启后恢复。
+- 自动登录：`wechat.loginAssist` 默认 `true`（`config.json`/`config.example`/`DEFAULT_CONFIG`/schema 同步；`false` 退回只告警）；登录恢复后清零 30 分钟重试节流；`login_assist` 点掉「我知道了」后轮询等「进入微信」最多 6 秒再点（原来固定 0.5s 会空点）。
+- 漏回补回：新增 `wechat.catchUpSec`（默认 3600，0 关）与 `bridge/catchup.py`、`receiver_mixin.catch_up_missed/catchup_loop`、`app.py` 启动补回线程、`engine.py` 读配置；登录正常时每 45 秒扫最近会话，补回 [now-catchUpSec, now-max(60, staleAfterSec+15)] 内、别人发的、之后 DB 没有自己回复、且未补过的消息；`on_message(..., replay=True)` 绕过启动/过期过滤，仍走同一 pipeline/过滤/防抖；台账 `data/bridge-catchup.json` 最多 300 条。
+- 实测：14:56:01 补回 2 条（14:42/14:43）→ 合并 → 14:56:19/21/24 三条回复发送成功（DB/记忆一致）；日志「补回断线期间漏回消息 2 条」。
+- 测试：新增 `tests/test_catchup.py` 9 项；全量 JS 1725 过 0 失败（1726 项）、Python 309 过；文档 [微信掉线自愈与漏回补回.md](docs/微信掉线自愈与漏回补回.md)、`docs/设置说明.md`、`docs/维护手册.md` 已同步。
+
 ### 改进 · 联网搜索：主动判断该不该搜，搜完带出处，成本看得见（单腿：只用官方托管）
 
 - 现象：通用搜索全靠模型自觉调用 `deepseek_web_search`，路由判了 `need=true` 的 query 却被丢弃；没有“这条该搜”的指令，也没有引用/时间约束；`websearch.enabled=false` 关不掉 native 工具；没有上限、缓存、冷却，搜没搜、花了多少钱都不可见。

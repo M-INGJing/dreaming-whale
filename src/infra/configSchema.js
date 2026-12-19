@@ -203,6 +203,8 @@ const FIELDS = {
   'wechat.keyboardFallback': { type: 'bool' },
   'wechat.quoteReply': { type: 'bool' },
   'wechat.accountGuard': { type: 'bool' },
+  'wechat.loginAssist': { type: 'bool' },
+  'wechat.catchUpSec': { type: 'int', min: 0, max: 7200 },
   'wechat.bgSend.enabled': { type: 'bool' },
   'wechat.bgSend.charGapMs': { type: 'int', min: 20, max: 80 },
   // 后台通道的固定等待（秒，见 bridge/bg_sender.py 的 TIMING）：默认值线上实测过，

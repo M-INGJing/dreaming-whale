@@ -60,8 +60,9 @@ def _load_config(root):
     alerts = cfg.get('alerts') or {}
     wechat = cfg.get('wechat') or {}
     webhook = str(alerts.get('loginLostWebhook') or '')
-    # 默认不自动拉起：掉线只告警，等用户明确要求再跑登录助手。
-    auto = wechat.get('loginAssist', False)
+    # 2026-12-19：线上反复出现「为了你的账号安全，请重新登录」；助手点两下就能回到主窗，
+    # 默认开启（config.json 里 loginAssist=false 可关掉，只告警不点）。
+    auto = wechat.get('loginAssist', True)
     return webhook, bool(auto)
 
 
@@ -153,6 +154,8 @@ class LoginWatch:
             self._alert('检测到微信登录窗', '最宽窗口只有 %dpx（正常主窗 >=700px）' % width)
         elif not self.state and logged_in:
             self.state = True
+            # 登录恢复了：清掉 30 分钟节流，下一次再掉线还能立刻点（否则 30 分钟内二次掉线会一直没人管）
+            self.last_assist = 0.0
             try:
                 self.log('微信登录态已恢复（主窗宽 %dpx），可以继续发送' % width)
             except Exception:

@@ -83,6 +83,8 @@ ONLY_CHATS = []
 SKIP_OLDER_THAN = 10
 MASTER_WXID = ''
 STALE_AFTER = float(os.environ.get('WHALE_STALE_AFTER', '4'))
+# 断线补回窗口（秒）：0=关闭；默认 30 分钟。见 receiver_mixin.catch_up_missed / catchup.py
+CATCHUP_SEC = float(os.environ.get('WHALE_CATCHUP_SEC', '1800'))
 _GROUP_SENDER_PREFIX_RE = re.compile('^[A-Za-z][A-Za-z0-9_\\-]{3,}:(?!/)\\s*')
 CARE_ENABLED = False
 CARE_ALLOW_GROUPS = False
@@ -135,6 +137,12 @@ try:
     if isinstance(_stale, (int, float)) and _stale > 0:
         STALE_AFTER = float(_stale)
     _wechat = _cfg.get('wechat') or {}
+    try:
+        _catchup = _wechat.get('catchUpSec')
+        if isinstance(_catchup, (int, float)) and _catchup >= 0:
+            CATCHUP_SEC = float(_catchup)
+    except Exception:
+        pass
     QUOTE_REPLY = _as_bool(_wechat.get('quoteReply', False), False)
     KEYBOARD_FALLBACK = _as_bool(_wechat.get('keyboardFallback', True), True)
     BACKGROUND_SEND = _as_bool(_wechat.get('backgroundSend', True), True)
@@ -242,7 +250,7 @@ def reload_config(path=None):
     global BG_SEND, PIPELINE_WORKERS, PIPELINE_QUEUE_LIMIT
     global ACCOUNT_GUARD, WINDOW_HWND, STICKER_TEST_ON
     global CARE_ENABLED, CARE_QUIET_MIN
-    global STALE_AFTER, SYSTEM_SENDER_NAMES, BASE_SYSTEM_SENDERS, MASTER_WXID
+    global STALE_AFTER, CATCHUP_SEC, SYSTEM_SENDER_NAMES, BASE_SYSTEM_SENDERS, MASTER_WXID
     global VOICE_ENABLED, VOICE_BASE_URL, VOICE_MODEL, VOICE_API_KEY, VOICE_TIMEOUT, VOICE_MAX_SECONDS
     target = path or CONFIG_PATH
     try:
@@ -258,6 +266,11 @@ def reload_config(path=None):
     w = cfg.get('wechat') or {}
     try:
         STALE_AFTER = float(w.get('staleAfterSec') or STALE_AFTER or 4)
+    except Exception:
+        pass
+    try:
+        if isinstance(w.get('catchUpSec'), (int, float)) and w.get('catchUpSec') >= 0:
+            CATCHUP_SEC = float(w.get('catchUpSec'))
     except Exception:
         pass
     try:
